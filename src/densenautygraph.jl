@@ -300,8 +300,8 @@ function Graphs.blockdiag(g::DenseNautyGraph{D1,W}, h::DenseNautyGraph{D2}) wher
     ng, nh = nv(g), nv(h)
 
     gset = Graphset{wordtype(g.graphset)}(ng+nh)
-    gset[1:ng, 1:ng] .= g.graphset
-    gset[ng+1:end, ng+1:end] .= h.graphset
+    _copyblock!(gset, g.graphset, 0)
+    _copyblock!(gset, h.graphset, ng)
     D = D1 || D2
     return _wrap_graphset(DenseNautyGraph{D}, gset; vertex_labels=vcat(labels(g), labels(h)))
 end

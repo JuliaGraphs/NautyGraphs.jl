@@ -693,9 +693,11 @@ end
             canonize!(g)
             @test issortedgraph(g)
             @test issortedgraph(blockdiag(g, g))
-            h = copy(g)
-            rem_vertices!(h, [2])
-            @test issortedgraph(h)
+            for compactify in (false, true)
+                h = copy(g)
+                rem_vertices!(h, [2]; compactify)
+                @test issortedgraph(h)
+            end
         end
 
         # so reading a graph must leave it byte for byte as it was
@@ -703,7 +705,7 @@ end
             source = D ? DiGraph(random_regular_graph(20, 4; rng)) : random_regular_graph(20, 4; rng)
             g = SparseNautyGraph{D}(source)
             canon && canonize!(g)
-            before = (copy(g.e), copy(g.v), copy(g.d), g.nde, iscanon(g))
+            before = (copy(g.e), copy(g.v), copy(g.d), g.nde, g._freeslot, g._nloops, iscanon(g))
 
             hash(g)
             collect(edges(g))
@@ -714,7 +716,7 @@ end
             indegree(g, 1)
             collect(inneighbors(g, 1))
 
-            @test (copy(g.e), copy(g.v), copy(g.d), g.nde, iscanon(g)) == before
+            @test (copy(g.e), copy(g.v), copy(g.d), g.nde, g._freeslot, g._nloops, iscanon(g)) == before
         end
 
         # which is what makes it safe for several tasks to read one graph at once
@@ -736,6 +738,7 @@ end
         @test all(==(expected), hashes)
         @test canonical_id(shared) == expectedid
         @test (shared.e, shared.v, shared.d) == snapshot
+
         ### the layout stays consistent under repeated modification, and keeps matching a SimpleGraph
         for D in (false, true)
             g = SparseNautyGraph{D}(6)

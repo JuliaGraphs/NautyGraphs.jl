@@ -30,8 +30,6 @@ jobs:
           - ubuntu-latest
         arch:
           - x64
-        # the graph types are meant to be safe to read from several tasks at once, which only gets
-        # exercised with more than one thread
         threads:
           - '1'
           - '4'

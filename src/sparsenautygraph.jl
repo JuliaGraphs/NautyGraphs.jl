@@ -103,7 +103,6 @@ Construct a `SparseNautyGraph` from a vector of edges.
 The number of vertices is the highest that is used in an edge in `edge_list`.
 The graph can be directed (`D = true`) or undirected (`D = false`).
 Vertex labels can optionally be specified.
-To achieve optimal memory efficiency, it is recommended to sort the edge list beforehand.
 """
 function SparseNautyGraph{D}(edge_list::Vector{<:AbstractEdge}; vertex_labels=nothing) where {D}
     nvg = 0
@@ -607,10 +606,8 @@ function Graphs.rem_vertices!(g::SparseNautyGraph, inds; compactify=false, buffe
     # checked before anything is mutated, so that bad indices cannot leave a half-deleted graph
     issorted(inds, lt=<=) || throw(ArgumentError("indices must be unique and sorted"))
 
-    # `remap[v]` is the new index of old vertex `v`, or zero if `v` is being removed. Renumbering is
-    # what needs this: a neighborlist is in no particular order, so the shift of each entry has to be
-    # looked up rather than counted along. Walking `inds` alongside the vertices writes every entry,
-    # so a reused buffer needs no clearing first.
+    # `remap[v]` is the new index of old vertex `v`, or zero if `v` is being removed. Walking `inds`
+    # alongside the vertices writes every entry, so a reused buffer needs no clearing first.
     remap = buffer
     length(remap) < g.nv && resize!(remap, g.nv)
     nkept = 0

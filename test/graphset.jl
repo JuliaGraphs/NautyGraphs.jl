@@ -72,6 +72,62 @@ end
     @test Graphset{UInt64}(5, 1) != Graphset{UInt64}(10, 1)
     @test Graphset{UInt64}(64, 1) != Graphset{UInt64}(128, 2)
 
+    ### padding is spread in place, so it has to leave every row's content where it belongs
+    for W in (UInt8, UInt64), n in [0, 1, 5, 8, 9, 64, 65, 130]
+        A = rand(rng, Bool, n, n)
+        gs = Graphset{W}(A)
+        reference = collect(gs)
+        for Δm in (1, 3, 1)
+            increase_padding!(gs, Δm)
+            @test collect(gs) == reference
+            @test length(gs.words) == gs.n * gs.m
+        end
+        @test gs == Graphset{W}(A)
+    end
+
+    # a non-positive increment is a no-op rather than a corruption
+    gs = Graphset{UInt64}(rand(rng, Bool, 20, 20))
+    reference = collect(gs)
+    increase_padding!(gs, 0)
+    @test collect(gs) == reference
+    @test length(gs.words) == gs.n * gs.m
+
+    ### padding can be given back again, leaving every row's content where it belongs
+    for W in (UInt8, UInt16, UInt32, UInt64), n in [0, 1, 5, 8, 9, 64, 65, 130]
+        A = rand(rng, Bool, n, n)
+        mmin = cld(n, NautyGraphs.wordsize(W))
+        gs = Graphset{W}(A, mmin + 3)
+        reference = collect(gs)
+
+        NautyGraphs.decrease_padding!(gs, 2)
+        @test gs.m == mmin + 1
+        @test collect(gs) == reference
+        @test length(gs.words) == gs.n * gs.m
+        @test gs == Graphset{W}(A, gs.m)
+
+        NautyGraphs.minimize_padding!(gs)
+        @test gs.m == mmin
+        @test collect(gs) == reference
+        @test gs == Graphset{W}(A)
+
+        # widening and narrowing again has to come back to where it started
+        increase_padding!(gs, 4)
+        NautyGraphs.minimize_padding!(gs)
+        @test gs.m == mmin
+        @test collect(gs) == reference
+    end
+
+    # a graphset that is already minimal is left alone, and dropping more is refused
+    gs = Graphset{UInt64}(rand(rng, Bool, 70, 70))
+    reference = collect(gs)
+    @test gs.m == 2
+    @test_throws ArgumentError NautyGraphs.decrease_padding!(gs, 2)
+    NautyGraphs.minimize_padding!(gs)
+    NautyGraphs.minimize_padding!(gs)
+    @test gs.m == 2
+    @test collect(gs) == reference
+    @test NautyGraphs.decrease_padding!(gs, 0) === gs
+
     ### unsorted or repeated indices are rejected before anything is mutated
     gs = Graphset{UInt64}(rand(rng, Bool, 6, 6))
     reference = copy(gs.words)
@@ -79,6 +135,66 @@ end
         @test_throws ArgumentError NautyGraphs._rem_vertices!(gs, inds)
         @test gs.n == 6
         @test gs.words == reference
+    end
+
+    ### removing several vertices at once moves whole runs of columns, not one column at a time
+    for W in (UInt8, UInt16, UInt32, UInt64), n in [1, 5, 8, 9, 16, 17, 63, 64, 65, 100]
+        A = rand(rng, Bool, n, n)
+        for extra_m in (0, 2)
+            inds = sort(randperm(rng, n)[1:rand(rng, 1:n)])
+            keep = setdiff(1:n, inds)
+            gs = Graphset{W}(A, cld(n, NautyGraphs.wordsize(W)) + extra_m)
+            NautyGraphs._rem_vertices!(gs, inds)
+
+            @test gs.n == length(keep)
+            @test collect(gs) == A[keep, keep]
+            # the vacated columns have to read as zero, or the padding reaches nauty and the hash
+            @test gs == Graphset{W}(A[keep, keep], gs.m)
+        end
+    end
+
+    ### rows that fit in one word are packed by a separate path, whatever the removal pattern
+    function test_singleword_removal(W, A, inds, m)
+        n = size(A, 1)
+        keep = setdiff(1:n, inds)
+        gs = Graphset{W}(A, m)
+        NautyGraphs._rem_vertices!(gs, inds)
+
+        @test gs.n == length(keep)
+        @test collect(gs) == A[keep, keep]
+        # word for word, so that neither the vacated columns nor the padding words hold anything
+        @test gs.words == Graphset{W}(A[keep, keep], m).words
+        return
+    end
+    for W in (UInt8, UInt16, UInt32, UInt64, UInt128)
+        ws = NautyGraphs.wordsize(W)
+        for n in (2, 3, ws ÷ 2, ws ÷ 2 + 1, ws - 1, ws), m in (1, 2)
+            A = rand(rng, Bool, n, n)
+            patterns = [collect(1:2:n), collect(2:2:n), collect(1:(n ÷ 2)), collect((n ÷ 2 + 1):n), collect(1:n),
+                    (sort(randperm(rng, n)[1:rand(rng, 2:n)]) for _ in 1:10)...]
+            for inds in patterns
+                test_singleword_removal(W, A, inds, m)
+            end
+        end
+    end
+    # every way of removing vertices from a graphset on 8 vertices
+    A = rand(rng, Bool, 8, 8)
+    for W in (UInt8, UInt64), pattern in 0x00:0xff
+        test_singleword_removal(W, A, findall(k -> isodd(pattern >> (k - 1)), 1:8), 1)
+    end
+
+    # a bulk removal has to agree with the same removals done one at a time
+    for W in (UInt8, UInt64), n in (10, 70, 130)
+        A = rand(rng, Bool, n, n)
+        inds = sort(randperm(rng, n)[1:rand(rng, 1:(n ÷ 2))])
+        bulk = Graphset{W}(A)
+        NautyGraphs._rem_vertices!(bulk, inds)
+        onebyone = Graphset{W}(A)
+        for ind in reverse(inds)
+            NautyGraphs._rem_vertex!(onebyone, ind)
+        end
+        @test bulk == onebyone
+        @test collect(bulk) == collect(onebyone)
     end
 
     @testset "_maybe_copy_active_words" begin
@@ -111,5 +227,27 @@ end
         @test gs.m > cld(gs.n, NautyGraphs.wordsize(UInt64))
         @test _maybe_copy_active_words(gs) == collect(active_words(gs))
         @test _maybe_copy_active_words(gs) == Graphset{UInt64}(collect(gs)).words
+    end
+
+    @testset "_copyblock!" begin
+        # graphsets of equal word type have their own method, which copies whole words
+        wordtypes = (UInt8, UInt16, UInt32, UInt64, UInt128)
+        for (W, V) in zip(wordtypes, (UInt16, UInt32, UInt64, UInt128, UInt8))
+            sametype = which(NautyGraphs._copyblock!, (Graphset{W}, Graphset{W}, Int))
+            mixedtype = which(NautyGraphs._copyblock!, (Graphset{W}, Graphset{V}, Int))
+            @test sametype != mixedtype
+        end
+
+        for W in wordtypes, V in (W, UInt32), n in (0, 1, 7, 8, 9, 65, 130), offset in (0, 1, 7, 8, 63, 64, 65)
+            A = rand(rng, Bool, n, n)
+            dest = Graphset{W}(offset + n + 3)
+            @test NautyGraphs._copyblock!(dest, Graphset{V}(A), offset) === dest
+
+            reference = zeros(Bool, offset + n + 3, offset + n + 3)
+            reference[(offset + 1):(offset + n), (offset + 1):(offset + n)] = A
+            @test collect(dest) == reference
+            # no bit outside the block is set, including the inactive bits of each row
+            @test sum(count_ones, dest.words; init=0) == sum(A)
+        end
     end
 end

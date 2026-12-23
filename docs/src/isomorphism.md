@@ -110,3 +110,37 @@ With a buffer the amount of memory a call allocates no longer grows with the gra
     A run overwrites the whole buffer, so anything read out of it must be copied before the buffer is used again.
     Results that a function returns are already copies and are safe to keep.
     Comparing two graphs is the one case that needs two buffers, because both canonical forms have to be alive at once, so `is_isomorphic` takes a `buffers` pair rather than a single `buffer`.
+
+## Running nauty with different options
+By default, all functions on this page run _nauty_ with the same options.
+Some options affect how fast nauty runs for certain graphs, so it can be useful to change them.
+For example, nauty can be faster for undirected graphs without loops if `digraph_or_loops` is disabled.
+
+To change the options, construct [`NautyOptions`](@ref NautyGraphs.NautyOptions) and pass them as the `options` keyword argument.
+`canonize!`, `canonical`, `canonical_permutation`, `canonical_id`, `is_isomorphic` and `automorphism_group` accept this argument:
+
+```jldoctest isomorph
+julia> options = NautyGraphs.NautyOptions(g3; digraph_or_loops=false);
+
+julia> is_isomorphic(g3, g4; options)
+true
+
+julia> canonical_id(g3; options) == canonical_id(g4; options)
+true
+```
+
+Options that are constructed with `NautyOptions(g)` can be used for all graphs that have the same type as `g`.
+
+!!! warning "Use the same options for all graphs that are compared"
+
+    Most options change the canonical form of a graph.
+    Canonical forms and canonical ids are therefore only comparable if they were computed with the same options.
+    In particular, a graph that was canonized with `canonize!(g; options)` must not be compared to a graph that was canonized with other options.
+
+!!! note "Canonical forms for non-default options are not remembered"
+
+    A graph that was canonized with the default options is marked as canonical.
+    Later calls of `canonize!`, `canonical_id` or `is_isomorphic` on this graph then do not need to run nauty again.
+    This mark only exists for the default options.
+    With options that change the canonical form, every call runs nauty, even if the graph was canonized with the same options before.
+    To avoid repeated runs in this case, canonize every graph once with `canonize!(g; options)` and compare the results with `==`, or store their canonical ids.

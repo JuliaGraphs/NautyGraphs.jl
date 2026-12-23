@@ -408,6 +408,112 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test NautyOptions(handset; generators=false).userautomproc == C_NULL
     end
 
+    @testset "canonization options" begin
+        for G in (NautyGraph, NautyGraph{UInt32}, SpNautyGraph)
+            g = G(12; vertex_labels=rand(rng, 0:2, 12))
+            for e in edges(erdos_renyi(12, 0.4; rng))
+                add_edge!(g, e)
+            end
+            h = g[randperm(rng, 12)]
+            other = copy(g)
+            add_edge!(other, 1, 2) || rem_edge!(other, 1, 2)
+
+            for options in (NautyOptions(g; digraph_or_loops=false), NautyOptions(NautyOptions(g); tc_level=0),
+                            NautyOptions(NautyOptions(g); schreier=true))
+                # all functions use the canonical form of the given options
+                @test is_isomorphic(g, h; options)
+                @test !is_isomorphic(g, other; options)
+                @test canonical_id(g; options) == canonical_id(h; options)
+                @test canonical_id(g; options) != canonical_id(other; options)
+
+                cg, permg = canonical(g; options)
+                ch, _ = canonical(h; options)
+                @test cg == ch
+                @test cg == g[permg]
+                @test permg == canonical_permutation(g; options)
+                @test !iscanon(cg)
+
+                k = copy(g)
+                @test canonize!(k; options) == permg
+                @test k == cg
+                @test !iscanon(k)
+
+                # the canonized graph is not marked, so nauty runs again and returns the same form
+                @test canonical_id(k; options) == canonical_id(g; options)
+                @test canonical(k; options)[1] == k
+                @test is_isomorphic(k, h; options)
+
+                # the mark of the default options is not used for other options
+                d = copy(g)
+                canonize!(d)
+                @test iscanon(d)
+                @test canonical_id(d; options) == canonical_id(g; options)
+                @test canonical(d; options)[1] == cg
+                @test is_isomorphic(d, canonical(h)[1]; options)
+                canonize!(d; options)
+                @test d == cg
+                @test !iscanon(d)
+
+                # buffers and options can be combined
+                @test canonical_id(g; buffer=NautyBuffer(g), options) == canonical_id(g; options)
+                @test is_isomorphic(g, h; buffers=(NautyBuffer(g), NautyBuffer(h)), options)
+
+                @inferred canonize!(copy(g); options)
+                @inferred canonical(g; options)
+                @inferred canonical_permutation(g; options)
+                @inferred canonical_id(g; options)
+                @inferred is_isomorphic(g, h; options)
+                @inferred automorphism_group(g; options)
+            end
+
+            # options that are equal to the default options use and set the mark
+            k = copy(g)
+            canonize!(k; options=NautyOptions(k))
+            @test iscanon(k)
+            @test k == canonical(g)[1]
+            @test canonical_id(k; options=NautyOptions(k)) == canonical_id(g)
+            @test iscanon(canonical(g; options=NautyOptions(g))[1])
+            @test is_isomorphic(k, canonical(h)[1]; options=NautyOptions(k))
+
+            # the automorphism group is the one for the given options
+            cycle = G(6; vertex_labels=[1, 0, 0, 0, 0, 0])
+            for i in 1:6
+                add_edge!(cycle, i, mod1(i + 1, 6))
+            end
+            @test order(automorphism_group(cycle)) == 2
+            @test order(automorphism_group(cycle; options=NautyOptions(cycle))) == 2
+            unlabeled = automorphism_group(cycle; options=NautyOptions(cycle; ignorelabels=true))
+            @test order(unlabeled) == 12
+            @test orbits(unlabeled) == ones(Int, 6)
+            @test !isempty(generators(unlabeled))
+        end
+
+        # options have to be built for the type of the graph that they are used with
+        graphs = map((NautyGraph, NautyGraph{UInt32}, SpNautyGraph, NautyDiGraph)) do G
+            g = G(4)
+            add_edge!(g, 1, 2)
+            add_edge!(g, 2, 3)
+            g
+        end
+        dense, dense32, sparse, directed = graphs
+        for (g, options) in ((dense32, NautyOptions(dense)), (sparse, NautyOptions(dense)), (dense, NautyOptions(sparse)),
+                             (directed, NautyOptions(dense; digraph_or_loops=false)))
+            @test_throws ArgumentError canonize!(copy(g); options)
+            @test_throws ArgumentError canonical(g; options)
+            @test_throws ArgumentError canonical_permutation(g; options)
+            @test_throws ArgumentError canonical_id(g; options)
+            @test_throws ArgumentError is_isomorphic(g, copy(g); options)
+            @test_throws ArgumentError automorphism_group(g; options)
+            @test_throws ArgumentError nauty(g, options)
+
+            # also for graphs that are marked as canonical
+            k = copy(g)
+            canonize!(k)
+            @test_throws ArgumentError canonical_id(k; options)
+            @test_throws ArgumentError is_isomorphic(k, copy(k); options)
+        end
+    end
+
     @testset "canonical" begin
         for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph)
             g = G(6; vertex_labels=[3, 1, 4, 1, 5, 9])

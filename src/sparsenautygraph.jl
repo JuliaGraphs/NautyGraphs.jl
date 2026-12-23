@@ -537,9 +537,8 @@ end
 end
 function Graphs.rem_edge!(g::SparseNautyGraph, e::Edge)
     has_vertex(g, e.src) && has_vertex(g, e.dst) || return false
-    has_edge(g, e.src, e.dst) || return false # TODO this checks has_vertex again
-
-    _rem_directed_edge!(g, e.src, e.dst)
+    # the removal looks the edge up anyway, so its result doubles as the `has_edge` check
+    _rem_directed_edge!(g, e.src, e.dst) || return false
     if !is_directed(g) && e.src != e.dst
         _rem_directed_edge!(g, e.dst, e.src)
     end
@@ -547,19 +546,22 @@ function Graphs.rem_edge!(g::SparseNautyGraph, e::Edge)
     return true
 end
 function _rem_directed_edge!(g::SparseNautyGraph, i::Integer, j::Integer)
-    v, d = zero2one(g.v[i]), g.d[i]
-    idx = findfirst(==(one2zero(j)), @view g.e[v:v+d-1])
-    isnothing(idx) && return false
-
-    vrem = one2zero(v + idx)
-    vlast = one2zero(v + d)
+    vlast = Int(g.v[i]) + Int(g.d[i])
+    target = one2zero(Cint(j))
+    # the list is sorted, so the search can stop at the first larger neighbor
+    pos = Int(g.v[i]) + 1
+    while pos <= vlast && g.e[pos] < target
+        pos += 1
+    end
+    (pos <= vlast && g.e[pos] == target) || return false
 
     # Closing the gap keeps the list sorted, where swapping the last entry into it would not.
-    for pos in vrem:(vlast - 1)
+    while pos < vlast
         g.e[pos] = g.e[pos + 1]
+        pos += 1
     end
     g.e[vlast] = NONEIGHBOR
-    g._freeslot = min(g._freeslot, Int(vlast))
+    g._freeslot = min(g._freeslot, vlast)
     g.d[i] -= 1
     g.nde -= 1
     i == j && (g._nloops -= 1)

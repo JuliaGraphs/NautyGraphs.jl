@@ -288,7 +288,7 @@ Graphs.add_vertex!(g::DenseNautyGraph; vertex_label::Integer=0) = Graphs.add_ver
     rem_vertices!(g::DenseNautyGraph, inds; compactify=false)
 
 Remove the vertices `inds` from `g`, which must be given in increasing order.
-Return `false` without modifying `g` if any of `inds` is not a vertex of `g`.
+Return `false` if any of `inds` is not a vertex of `g`.
 
 The removed vertices leave the graphset holding more words per vertex than the survivors need.
 Pass `compactify=true` to give those words back; every later nauty call and hash reads them otherwise.
@@ -308,7 +308,7 @@ end
 """
     rem_vertex!(g::DenseNautyGraph, i::Integer; compactify=false)
 
-Remove vertex `i` from `g`. Return `false` without modifying `g` if `i` is not a vertex of `g`.
+Remove vertex `i` from `g`. Return `false` if `i` is not a vertex of `g`.
 
 See [`rem_vertices!`](@ref) for what `compactify` does.
 """

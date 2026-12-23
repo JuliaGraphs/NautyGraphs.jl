@@ -392,6 +392,22 @@ end
                 @test bb_ng == bb_g
             end
         end
+
+        ### a graphset is copied and validated like any other matrix, whether or not the word type is named
+        gset = NautyGraphs.Graphset{UInt64}(rand(rng, Bool, 12, 12))
+        for g in (DenseNautyGraph{true}(gset), DenseNautyGraph{true,UInt64}(gset), DenseNautyGraph{true,UInt32}(gset))
+            @test g.graphset !== gset
+            @test collect(g.graphset) == collect(gset)
+            add_edge!(g, 1, 1) || rem_edge!(g, 1, 1)
+            @test collect(g.graphset) != collect(gset)
+        end
+        @test DenseNautyGraph{true}(NautyGraphs.Graphset{UInt32}(rand(rng, Bool, 5, 5))) isa DenseNautyGraph{true,UInt32}
+        @test labels(DenseNautyGraph{true}(gset; vertex_labels=1:12)) == 1:12
+        @test_throws ArgumentError DenseNautyGraph{true}(gset; vertex_labels=1:3)
+        asymmetric = NautyGraphs.Graphset{UInt64}(Bool[0 1; 0 0])
+        @test_throws ArgumentError DenseNautyGraph{false}(asymmetric)
+        @test_throws ArgumentError DenseNautyGraph{false,UInt64}(asymmetric)
+        @test_throws ArgumentError DenseNautyGraph{false,UInt32}(asymmetric)
     end
 
     @testset "edgelist layout" begin

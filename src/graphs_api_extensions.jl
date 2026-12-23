@@ -41,7 +41,7 @@ end
 
 function _count_isomorph(g1, g2)
     g1 ≃ g2 || return big(0)
-    # the number of isomorphisms is the order of the automorphism group, so it has to be exact
+    # the number of isomorphisms equals the order of the automorphism group, so the exact order is computed
     _, autg = nauty(g1; exact_order=true)
     return order(autg)
 end

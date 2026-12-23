@@ -345,8 +345,8 @@ using NautyGraphs: NautyOptions, NautyStatistics
     end
 
     @testset "options" begin
-        # `NautyOptions` and `NautyStatistics` are passed to C, so their layouts have to keep
-        # matching nauty's `optionblk` and `statsblk`.
+        # `NautyOptions` and `NautyStatistics` are passed to C, so their memory layouts have to match nauty's
+        # `optionblk` and `statsblk`
         if Sys.WORD_SIZE == 64
             @test sizeof(NautyOptions) == 128
             @test [fieldoffset(NautyOptions, i) for i in 1:fieldcount(NautyOptions)] ==
@@ -359,7 +359,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
 
         g = NautyGraph(smallgraph(:petersen))
 
-        # Nauty writes into `statsblk`, so `NautyStatistics` has to stay mutable.
+        # nauty writes to `statsblk`, so `NautyStatistics` has to be mutable
         @test ismutabletype(NautyStatistics)
         @test all(f -> getfield(NautyStatistics(), f) == 0, fieldnames(NautyStatistics))
         buffer = NautyBuffer(g)
@@ -381,7 +381,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test o.getcanon == 1
         @test o.digraph == 1
         @test o.defaultptn == 0
-        @test o.writeautoms == 0  # nauty should not write to stdout on its own
+        @test o.writeautoms == 0  # nauty must not write to stdout
         @test NautyOptions(g; digraph_or_loops=false).digraph == 0
         @test NautyOptions(g; ignorelabels=true).defaultptn == 1
 
@@ -391,7 +391,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test NautyOptions(base; digraph=false).digraph == 0
         @test NautyOptions(base; digraph=false).dispatch == base.dispatch
 
-        # The callbacks can be switched on and off after the fact
+        # the callbacks can be switched on and off in existing options
         withgens = NautyOptions(base; generators=true, exact_order=true)
         @test withgens.userautomproc == NautyOptions(g; generators=true).userautomproc
         @test withgens.userlevelproc == NautyOptions(g; exact_order=true).userlevelproc
@@ -399,7 +399,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test NautyOptions(withgens; generators=false).userlevelproc == withgens.userlevelproc
         @test NautyOptions(withgens; exact_order=false).userlevelproc == C_NULL
 
-        # Leaving them out preserves whatever is installed, including a hand-set callback
+        # without these keywords, the installed callbacks are kept, including callbacks that were set by hand
         @test NautyOptions(withgens; digraph=false).userautomproc == withgens.userautomproc
         @test NautyOptions(withgens; digraph=false).userlevelproc == withgens.userlevelproc
         handset = NautyOptions(base.getcanon, base.digraph, base.writeautoms, base.writemarkers,
@@ -540,7 +540,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
 
             h, perm = canonical(g)
 
-            # g is left alone, h is the canonized version
+            # `g` is unchanged, and `h` is its canonical form
             @test g == before
             @test !iscanon(g)
             @test iscanon(h)
@@ -551,13 +551,13 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test ne(h) == ne(g)
             @test nv(h) == nv(g)
 
-            # matches the in-place route
+            # the result agrees with `canonize!`
             k = copy(g)
             permk = canonize!(k)
             @test perm == permk
             @test h == k
 
-            # an already canonical graph gives back an independent copy, not an alias
+            # for a canonical graph, the result is a copy that shares no memory with the input
             h2, perm2 = canonical(h)
             @test h2 == h
             @test perm2 == 1:nv(h)
@@ -569,15 +569,15 @@ using NautyGraphs: NautyOptions, NautyStatistics
                 @test h2.e !== h.e && h2.v !== h.v && h2.d !== h.d
             end
 
-            # empty graphs must work too
+            # graphs without vertices are supported
             e, ep = canonical(G(0))
             @test nv(e) == 0 && isempty(ep)
         end
     end
 
     @testset "canonical_id stability" begin
-        # `canonical_id` hashes a specific byte layout. Changing that layout silently
-        # invalidates every id a user has stored, so pin a few down.
+        # `canonical_id` hashes a specific byte layout. A change of this layout invalidates all ids that users have
+        # stored, so the ids of some graphs are fixed here.
         @test canonical_id(NautyGraph(smallgraph(:petersen))) ==
             41318317913488837734360009271770145373
         @test canonical_id(SpNautyGraph(smallgraph(:petersen))) ==
@@ -585,8 +585,8 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test canonical_id(NautyDiGraph([Edge(1, 2), Edge(2, 3), Edge(3, 4), Edge(4, 5), Edge(5, 1)])) ==
             295248309473264944339498477569561032550
 
-        # hashing must not depend on how the adjacency lists happen to be laid out, nor on
-        # whether the graph was canonized in place first
+        # the hash depends neither on the layout of the adjacency lists nor on whether the graph was canonized
+        # in-place before
         for G in (NautyGraph, SpNautyGraph)
             g = G(smallgraph(:petersen))
             h, _ = canonical(g)
@@ -594,13 +594,13 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test canonical_id(g) == canonical_id(h) == canonical_id(k)
         end
 
-        # hashing has to work for every array shape `canonical_id` feeds it
+        # the hash function accepts all array types that `canonical_id` passes to it
         digest(x) = (ctx = SHA.SHA256_CTX(); NautyGraphs._shaupdate!(ctx, x); SHA.digest!(ctx))
         for x in (Cint[3, 1, 4, 1, 5], collect(1:50), view(collect(1:20), [7, 2, 19, 4]), Cint[])
             @test digest(x) == digest(collect(x))
         end
 
-        # excess padding words must not change the hash of an otherwise equal graph
+        # padding words do not change the hash
         a = NautyGraph(erdos_renyi(12, 0.4; seed=1))
         b = copy(a)
         increase_padding!(b.graphset, 2)
@@ -616,7 +616,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
             return all(has_edge(g, p[src(e)], p[dst(e)]) for e in edges(g))
         end
 
-        # every element of the group the generators generate, by breadth-first closure
+        # all elements of the group that the generators generate, computed by breadth-first search
         function closure(gens, n)
             identity = collect(Cint(1):Cint(n))
             elements = Set([identity])
@@ -633,7 +633,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
             return elements
         end
 
-        # nothing is collected unless it is asked for
+        # the generators and the exact order are only computed on request
         g = NautyGraph(smallgraph(:petersen))
         _, autg = nauty(g)
         @test isnothing(generators(autg))
@@ -644,12 +644,12 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test NautyOptions(g; generators=true).userautomproc != C_NULL
         @test NautyOptions(g; exact_order=true).userlevelproc != C_NULL
 
-        # the flags are independent
+        # the two keywords are independent of each other
         @test isnothing(generators(nauty(g; exact_order=true)[2]))
         @test order(nauty(g; exact_order=true)[2]) isa BigInt
         @test order(nauty(g; generators=true)[2]) isa Float64
 
-        # generators are automorphisms, and there are as many as nauty reports
+        # the generators are automorphisms, and their number agrees with the number that nauty reports
         for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph),
             base in (smallgraph(:petersen), complete_graph(5), path_graph(6), cycle_graph(7),
                      erdos_renyi(9, 0.4; seed=3))
@@ -665,7 +665,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test length(closure(generators(autg), nv(h))) == order(autg)
         end
 
-        # known group orders, exactly
+        # exact orders of groups with a known order
         for (base, truth) in ((smallgraph(:petersen), big(120)), (complete_graph(6), big(720)),
                               (cycle_graph(8), big(16)), (path_graph(5), big(2)),
                               (complete_graph(1), big(1)))
@@ -673,14 +673,14 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test order(autg) == truth
         end
 
-        # the exact order stays exact where the `Float64` cannot
+        # the exact order is correct for orders that a `Float64` cannot represent
         _, autg = nauty(NautyGraph(50); exact_order=true)
         @test order(autg) == factorial(big(50))
         _, autg = nauty(NautyGraph(200); exact_order=true)
         @test order(autg) == factorial(big(200))
         @test order(nauty(NautyGraph(200))[2]) == Inf
 
-        # labels restrict the group
+        # vertex labels reduce the group
         labeled = NautyGraph(4; vertex_labels=[1, 1, 2, 2])
         _, autg = nauty(labeled; generators=true, exact_order=true)
         @test order(autg) == 4
@@ -697,14 +697,14 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test order(autg) == 1
         end
 
-        # a later run must not disturb the generators handed out by an earlier one
+        # a later run does not modify the generators that an earlier run returned
         _, first = nauty(NautyGraph(smallgraph(:petersen)); generators=true)
         kept = deepcopy(generators(first))
         _, second = nauty(NautyGraph(complete_graph(6)); generators=true)
         @test generators(first) == kept
         @test generators(first) !== generators(second)
 
-        # canonizing renumbers the group along with the graph
+        # with `canonize=true`, the group is converted to the vertex numbering of the canonized graph
         k = NautyGraph(smallgraph(:petersen))
         _, plain = nauty(k; generators=true, exact_order=true)
         _, autg = nauty(k; canonize=true, generators=true, exact_order=true)
@@ -712,33 +712,32 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test order(autg) == order(plain)
         @test all(p -> isautomorphism(k, p), generators(autg))
         @test length(closure(generators(autg), nv(k))) == order(autg)
-        # the orbit structure is the same partition, just renumbered
+        # the orbits form the same partition in the new numbering
         @test sort(length.(orbit_partition(autg))) == sort(length.(orbit_partition(plain)))
         @test orbits(autg) == [minimum(o) for v in vertices(k)
                                for o in orbit_partition(autg) if v in o]
 
-        # the same holds for a graph whose orbits are not all singletons or the whole vertex set
+        # the same holds for a graph whose orbits are neither single vertices nor the whole vertex set
         m = NautyGraph(path_graph(5))
         _, mplain = nauty(m; generators=true)
         _, mcanon = nauty(m; canonize=true, generators=true)
         @test all(p -> isautomorphism(m, p), generators(mcanon))
         @test sort(length.(orbit_partition(mcanon))) == sort(length.(orbit_partition(mplain)))
 
-        # orbits are one-based and label each vertex with the smallest vertex it maps to
+        # orbits use one-based vertex numbers and assign to each vertex the smallest vertex of its orbit
         _, autg = nauty(NautyGraph(path_graph(5)))
         @test orbits(autg) == Cint[1, 2, 3, 2, 1]
         @test orbit_partition(autg) == [[1, 5], [2, 4], [3]]
         @test all(v -> orbits(autg)[v] in vertices(NautyGraph(path_graph(5))), 1:5)
 
-        # a graph with no symmetry has one orbit per vertex
+        # a graph without nontrivial automorphisms has one orbit per vertex
         rigid = NautyGraph(erdos_renyi(12, 0.5; seed=11))
         _, autg = nauty(rigid; generators=true)
         @test order(autg) == 1
         @test orbits(autg) == Cint.(1:12)
         @test orbit_partition(autg) == [[v] for v in 1:12]
 
-        # the trivial group is generated by the empty set, not by the identity: the identity is a
-        # member of every automorphism group and is never listed as a generator
+        # the trivial group has an empty set of generators, because the identity is never included in the generators
         @test isempty(generators(autg))
         @test closure(generators(autg), nv(rigid)) == Set([collect(Cint(1):Cint(nv(rigid)))])
         @test length(closure(generators(autg), nv(rigid))) == order(autg)
@@ -756,18 +755,18 @@ using NautyGraphs: NautyOptions, NautyStatistics
               orbits      1
               generators  4"""
 
-        # a group whose generators were never asked for says so instead of showing zero
+        # if the generators were not computed, this is printed instead of a count of zero
         nogens = nauty(NautyGraph(path_graph(5)))[2]
         @test limited(nogens) == "AutomorphismGroup(order=2.0, vertices=5, orbits=3)"
         @test occursin("generators  not computed", plain(nogens))
 
-        # an order of hundreds of digits is abbreviated only when the output is limited
+        # an order with hundreds of digits is only abbreviated if the output is limited
         huge = automorphism_group(NautyGraph(200))
         @test occursin("(375 digits)", limited(huge))
         @test occursin("vertices=200, orbits=1, generators=199", limited(huge))
         @test occursin(string(factorial(big(200))), sprint(show, huge))
 
-        # keywords other than `canonize` reach `NautyOptions`
+        # keywords other than `canonize` are passed to `NautyOptions`
         labeled2 = NautyGraph(4; vertex_labels=[1, 1, 2, 2])
         @test order(nauty(labeled2)[2]) == 4
         @test order(nauty(labeled2; ignorelabels=true)[2]) == 24
@@ -775,7 +774,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test nauty(labeled2; digraph_or_loops=false) isa Tuple
         @test_throws MethodError nauty(labeled2; nosuchoption=true)
 
-        # `automorphism_group` gives everything and leaves the graph alone
+        # `automorphism_group` computes all properties of the group and does not modify the graph
         for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph)
             base = G(smallgraph(:petersen))
             snapshot = copy(base)
@@ -790,13 +789,13 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test length(closure(generators(autg), nv(base))) == order(autg)
             @test orbit_partition(autg) == [collect(1:10)]
 
-            # it agrees with the `nauty` call it stands for
+            # the result agrees with the corresponding call of `nauty`
             _, viaanauty = nauty(base; generators=true, exact_order=true)
             @test order(autg) == order(viaanauty)
             @test orbits(autg) == orbits(viaanauty)
         end
 
-        # labelled and asymmetric graphs go through the same path
+        # labeled graphs and graphs without nontrivial automorphisms are supported
         labeled3 = NautyGraph(6; vertex_labels=[1, 1, 1, 2, 2, 2])
         add_edge!(labeled3, 1, 4); add_edge!(labeled3, 2, 5); add_edge!(labeled3, 3, 6)
         autg = automorphism_group(labeled3)
@@ -808,7 +807,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test order(autg) == 1
         @test isempty(generators(autg))
 
-        # passing options explicitly requests whatever they were built with
+        # with explicit options, the group contains the parts that the options were constructed to record
         _, autg = nauty(g, NautyOptions(g; generators=true))
         @test length(generators(autg)) == 4
         _, autg = nauty(g, NautyOptions(g; exact_order=true))
@@ -825,15 +824,15 @@ using NautyGraphs: NautyOptions, NautyStatistics
         end for _ in 1:8])
         @test all(==((big(120), 4, true)), results)
 
-        # a callback failure surfaces as an error rather than being swallowed
+        # an error in a callback is reported as an exception after the run
         NautyGraphs.automorphism_buffer().errorcode = NautyGraphs._OUT_OF_MEMORY
         @test_throws OutOfMemoryError NautyGraphs._check_automorphism_buffer()
         NautyGraphs._reset_automorphism_buffer!()
         @test NautyGraphs._check_automorphism_buffer() === nothing
 
-        # a callback must record a failure rather than throw, because throwing would unwind through
-        # nauty's C frames. A negative length fails the allocation the way running out of memory
-        # would, without needing the pointer arguments to be valid.
+        # A callback has to record an error instead of throwing, because the exception would pass through nauty's
+        # C frames. A negative length makes the allocation fail in the same way as insufficient memory, and the
+        # pointer arguments do not have to be valid for this.
         @test NautyGraphs._record_generator(Cint(0), Ptr{Cint}(C_NULL), Ptr{Cint}(C_NULL),
                 Cint(0), Cint(0), Cint(-1)) === nothing
         @test NautyGraphs.automorphism_buffer().errorcode == NautyGraphs._OUT_OF_MEMORY
@@ -841,7 +840,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test_throws OutOfMemoryError NautyGraphs._check_automorphism_buffer()
         NautyGraphs._reset_automorphism_buffer!()
 
-        # options that contradict the graph, or that switch the canonical form off, are rejected
+        # options that do not match the graph, or that disable the canonical form, are rejected
         directed = NautyDiGraph([Edge(1, 2), Edge(2, 3)])
         @test_throws ArgumentError nauty(directed; digraph_or_loops=false)
         @test_throws ArgumentError nauty(directed, NautyOptions(directed; digraph_or_loops=false))
@@ -849,8 +848,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
     end
 
     @testset "buffer" begin
-        # a reused buffer has to give exactly what a fresh one does, even though nauty finds it
-        # full of the previous run's data
+        # a reused buffer gives the same results as a new one, although it still contains the data of the previous run
         for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph)
             shared = NautyBuffer(G(1))
             for n in (0, 1, 7, 33, 64, 65, 40, 5), p in (0.0, 0.35, 1.0)
@@ -864,8 +862,8 @@ using NautyGraphs: NautyOptions, NautyStatistics
             end
         end
 
-        # labels that give a non-trivial colouring exercise `ptn`, whose last entry used to be left
-        # untouched by the in-place fill and so held stale data in a reused buffer
+        # Labels that define a nontrivial coloring use `ptn`. Its last entry was previously not written when a buffer
+        # was reused, so it contained the value of the previous run.
         shared = NautyBuffer(NautyGraph(1))
         for labelling in ([1, 1, 2, 2, 3], [1, 2, 3, 4, 5], [7, 7, 7, 7, 7], [2, 1, 2, 1, 2])
             g = NautyGraph(path_graph(5))
@@ -873,7 +871,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test canonical_id(g; buffer=shared) == canonical_id(g)
         end
 
-        # a buffer grows and shrinks with the graph, leaving nothing of the previous run behind
+        # a buffer is resized to the graph, and no data of the previous run remains
         big = NautyGraph(erdos_renyi(80, 0.3; seed=4))
         small = NautyGraph(erdos_renyi(6, 0.5; seed=5))
         shared = NautyBuffer(big)
@@ -881,8 +879,8 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test canonical_id(small; buffer=shared) == canonical_id(small)
         @test canonical_id(big; buffer=shared) == canonical_id(big)
 
-        # a canonized sparse graph takes over the graph nauty wrote, not the capacity of a buffer that
-        # a larger graph has grown, whose leftover entries used to end up in the edgelist
+        # A canonized sparse graph contains only the graph that nauty wrote. After a run on a larger graph, the buffer
+        # is longer than this graph, and its remaining entries were previously copied into the edge list.
         for G in (SpNautyGraph, SpNautyDiGraph)
             big = G(erdos_renyi(40, 0.3; is_directed=is_directed(G), seed=1))
             small = G(erdos_renyi(8, 0.4; is_directed=is_directed(G), seed=2))
@@ -906,7 +904,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
             @test count(e -> true, edges(bd)) == ne(bd)
         end
 
-        # `nauty` and `automorphism_group` take a buffer too
+        # `nauty` and `automorphism_group` accept a buffer as well
         g = NautyGraph(smallgraph(:petersen))
         shared = NautyBuffer(g)
         @test nauty(g; buffer=shared)[1] == nauty(g)[1]
@@ -916,20 +914,20 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test generators(a1) == generators(a2)
         @test order(automorphism_group(g; buffer=shared)) == order(a2)
 
-        # what `nauty` hands back is copied out of the buffer, so a later run must not disturb it
+        # the results of `nauty` are copies, so a later run with the same buffer does not modify them
         keptperm, keptorbits = copy(p1), copy(orbits(a1))
         canonical_id(NautyGraph(complete_graph(9)); buffer=shared)
         @test p1 == keptperm
         @test orbits(a1) == keptorbits
 
-        # comparing two graphs needs two buffers, because both canonical forms have to be alive
+        # a comparison of two graphs needs two buffers, because both canonical forms are needed at the same time
         h = NautyGraph(smallgraph(:petersen))
         @test is_isomorphic(g, h; buffers=(NautyBuffer(g), NautyBuffer(h)))
         @test_throws ArgumentError is_isomorphic(g, h; buffers=(shared, shared))
         k = NautyGraph(complete_graph(10))
         @test !is_isomorphic(g, k; buffers=(NautyBuffer(g), NautyBuffer(k)))
 
-        # vertices are `Int` wherever they reach the caller
+        # all vertex numbers that are returned to the caller are `Int`
         @test eltype(canonical_permutation(g)) === Int
         @test eltype(canonize!(copy(g))) === Int
         @test eltype(canonical(g)[2]) === Int
@@ -942,8 +940,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
     @testset "statistics" begin
         g = NautyGraph(smallgraph(:petersen))
 
-        # Reusing a buffer's statistics is only safe because nauty sets every field of `statsblk`
-        # on every run.
+        # the statistics of a buffer can be reused, because nauty sets every field of `statsblk` in every run
         clean = NautyBuffer(g)
         NautyGraphs._fillcanon!(clean, g)
         dirty = NautyBuffer(g)
@@ -952,7 +949,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test all(f -> getfield(dirty.statistics, f) == getfield(clean.statistics, f),
                   fieldnames(NautyStatistics))
 
-        # reuse across two different graphs must not leak either
+        # a reuse for two different graphs does not carry over any values
         reused = NautyBuffer(g)
         NautyGraphs._fillcanon!(reused, NautyGraph(complete_graph(7)))
         NautyGraphs._fillcanon!(reused, g)

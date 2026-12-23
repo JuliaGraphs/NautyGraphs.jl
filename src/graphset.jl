@@ -54,9 +54,8 @@ end
 
 Base.sum(g::Graphset{W}; kwargs...) where {W} = g.n > 0 ? sum(count_ones, active_words(g); kwargs...) : zero(W)
 
-# Return the active words as a contiguous vector, row by row.
-# `gset.words` itself is returned when there is no excess padding, so the result aliases `gset`
-# unless padding had to be dropped, and must not be mutated.
+# Return the active words of `gset` as a contiguous vector, row by row. If `gset` has no padding words,
+# `gset.words` itself is returned, so the result must not be modified.
 @inline function _maybe_copy_active_words(gset::Graphset{W}) where {W}
     m = cld(gset.n, wordsize(W))
     m == gset.m && return gset.words
@@ -72,8 +71,8 @@ end
     m_eff = cld(gset.n, wordsize(W))
     return (gset.words[(i - 1) * gset.m + j] for i in 1:gset.n for j in 1:m_eff)
 end
-# if both graphsets have the same word type, we can directly compare words; otherwise, we fall back to elementwise compare
-# `zip` stops at the shorter side, so graphsets of differing order have to be rejected up front
+# if both graphsets have the same word type, we can directly compare words; otherwise, we fall back to
+# elementwise compare. `zip` stops at the end of the shorter iterator, so the orders are compared first
 Base.:(==)(gs1::Graphset{W}, gs2::Graphset{W}) where {W} =
     gs1.n == gs2.n && all(w1 == w2 for (w1, w2) in zip(active_words(gs1), active_words(gs2)))
 
@@ -148,8 +147,8 @@ function increase_padding!(gset::Graphset{W}, Δm::Integer=1) where {W}
     gset.m += Δm
     resize!(gset.words, gset.n * gset.m)
 
-    # Spreading the rows apart in place has to run back to front, so that a row is only ever moved
-    # into space its successor has already vacated.
+    # The rows are moved apart in-place from the last row to the first, so that a row is only moved into space
+    # that the following row has already left.
     for i in gset.n:-1:1
         copyto!(gset.words, (i - 1) * gset.m + 1, gset.words, (i - 1) * oldm + 1, oldm)
         fill!(view(gset.words, ((i - 1) * gset.m + oldm + 1):(i * gset.m)), zero(W))
@@ -166,15 +165,15 @@ function decrease_padding!(gset::Graphset{W}, Δm::Integer=1) where {W}
 
     oldm = gset.m
     gset.m = newm
-    # Closing the gaps between rows in place has to run front to back, so that a row is only ever
-    # moved into space its predecessor has already vacated.
+    # The rows are moved together in-place from the first row to the last, so that a row is only moved into
+    # space that the preceding row has already left.
     for i in Base.OneTo(gset.n)
         copyto!(gset.words, (i - 1) * newm + 1, gset.words, (i - 1) * oldm + 1, newm)
     end
 
     newlength = gset.n * newm
     if 2 * newlength < length(gset.words)
-        # `resize!` hands back the length but keeps the buffer, so a large drop gets a new array
+        # `resize!` keeps the allocated memory, so a much shorter vector is copied into a new array
         gset.words = gset.words[Base.OneTo(newlength)]
     else
         resize!(gset.words, newlength)
@@ -182,14 +181,14 @@ function decrease_padding!(gset::Graphset{W}, Δm::Integer=1) where {W}
     return gset
 end
 
-# Drop the padding that is not needed to hold `gset.n` vertices.
+# Remove the padding words that are not needed for `gset.n` vertices.
 minimize_padding!(gset::Graphset{W}) where {W} = decrease_padding!(gset, gset.m - cld(gset.n, wordsize(W)))
 
-# Bit ranges within a row of `m` words are addressed by a zero-based position counted from the most
-# significant bit of the row's first word, which is the order `bitaddress` lays a vertex out in.
+# A bit range within a row of `m` words is addressed by a zero-based position, counted from the most
+# significant bit of the first word of the row. This is the bit order that `bitaddress` uses for the vertices.
 @inline _topmask(::Type{W}, len::Integer) where {W} = typemax(W) << (wordsize(W) - len)
 
-# Read the `len <= wordsize(W)` bits at `pos`, returned aligned to the top of a word.
+# Return the `len <= wordsize(W)` bits at position `pos`, aligned to the most significant bit of a word.
 @inline function _readbits(words::Vector{W}, base::Integer, pos::Integer, len::Integer) where {W}
     ws = wordsize(W)
     idx = base + divlogpow2(logwordsize(W), pos) + 1
@@ -201,7 +200,7 @@ minimize_padding!(gset::Graphset{W}) where {W} = decrease_padding!(gset, gset.m 
     return bits & _topmask(W, len)
 end
 
-# Write the top `len <= wordsize(W)` bits of `bits` at `pos`, leaving the surrounding bits alone.
+# Write the `len <= wordsize(W)` most significant bits of `bits` to position `pos`. Other bits are unchanged.
 @inline function _writebits!(words::Vector{W}, base::Integer, pos::Integer, len::Integer, bits::W) where {W}
     ws = wordsize(W)
     idx = base + divlogpow2(logwordsize(W), pos) + 1
@@ -215,9 +214,9 @@ end
     return
 end
 
-# Move `len` bits of a row from `from` to the earlier position `to`. Each chunk is read before it is
-# written, so the two ranges may overlap. The first chunk ends on a word boundary of the destination,
-# so every later chunk writes a single word, and all but the last overwrite it whole.
+# Move `len` bits of a row from position `from` to the earlier position `to`. Every chunk is read before it is
+# written, so the two ranges can overlap. The first chunk ends at a word boundary of the destination, so
+# every later chunk is written to a single word.
 @inline function _movebits!(words::Vector{W}, base::Integer, from::Integer, to::Integer, len::Integer) where {W}
     from == to && return
     ws = wordsize(W)
@@ -239,8 +238,8 @@ end
     return
 end
 
-# Read `wordsize(W)` bits of a row at `pos`, aligned to the top of a word. Only the first `nwords`
-# words of the row are read, and everything past them reads as zero.
+# Return `wordsize(W)` bits of a row at position `pos`, aligned to the most significant bit of a word. Only
+# the first `nwords` words of the row are read, and all bits behind them are returned as zero.
 @inline function _readtail(words::Vector{W}, base::Integer, nwords::Integer, pos::Integer) where {W}
     ws = wordsize(W)
     k = divlogpow2(logwordsize(W), pos)
@@ -252,9 +251,9 @@ end
     return bits
 end
 
-# Shift everything from position `from` to the end of the row's first `nwords` words to the earlier
-# position `to`, and fill the end of the row with zeros. Each destination word is assembled from at
-# most two source words and stored once, which is a left shift of a multiword integer.
+# Shift all bits from position `from` to the end of the first `nwords` words of a row to the earlier position
+# `to`, and set the bits at the end of the row to zero. Every destination word is computed from at most two
+# source words and written once.
 @inline function _shifttail!(words::Vector{W}, base::Integer, nwords::Integer, from::Integer, to::Integer) where {W}
     from == to && return
     ws = wordsize(W)
@@ -272,12 +271,12 @@ end
     return
 end
 
-# Pack the columns selected by `keep` to the front of every row of a graphset whose columns all sit
-# in the first word of a row, and clear the rest of that word. Each step moves the bits that still
-# have to travel an odd multiple of `2^step` columns by `2^step`. Which bits those are depends only on
-# `keep`, so a step is the same shift and mask applied to every row, however many columns go.
-# This is the parallel-suffix compression of Warren, Hacker's Delight (2nd ed.), section 7-4,
-# mirrored to pack toward the most significant bit.
+# Move the columns selected by `keep` to the front of every row and set the remaining bits of the first word
+# to zero. All columns of `gset` must be in the first word of a row. In step `step`, all bits that still
+# have to move by an odd multiple of `2^step` columns are moved by `2^step` columns. These bits depend only
+# on `keep`, so a step applies the same shift and mask to every row. This is the parallel-suffix compression
+# of Warren, Hacker's Delight (2nd ed.), section 7-4, mirrored so that the bits move toward the most
+# significant bit.
 function _compresscolumns!(gset::Graphset{W}, keep::W) where {W}
     words, n, m = gset.words, gset.n, gset.m
     for i in Base.OneTo(n)
@@ -308,10 +307,10 @@ function _compresscolumns!(gset::Graphset{W}, keep::W) where {W}
     return gset
 end
 
-# Copy `src` into the diagonal block of `dest` starting at row and column `offset`, which is assumed
-# to be zero. Going through whole words is what makes this cheaper than a bit-by-bit broadcast.
-# The bound on `W` is required: without it, the method for graphsets of any word types below is the
-# more specific one, and this method is never called.
+# Copy `src` into the diagonal block of `dest` that starts at row and column `offset`. The block must be zero
+# before the call. The copy proceeds in chunks of up to one word, which is faster than copying single bits.
+# The bound on `W` is required: without it, the method for graphsets of any word types below is the more
+# specific one, and this method is never called.
 function _copyblock!(dest::Graphset{W}, src::Graphset{W}, offset::Integer) where {W<:Unsigned}
     ws = wordsize(W)
     for i in Base.OneTo(src.n)
@@ -327,7 +326,7 @@ function _copyblock!(dest::Graphset{W}, src::Graphset{W}, offset::Integer) where
     end
     return dest
 end
-# word types can differ, in which case there is nothing to copy word by word
+# for different word types, the entries are copied one by one
 function _copyblock!(dest::Graphset, src::Graphset, offset::Integer)
     dest[(offset + 1):(offset + src.n), (offset + 1):(offset + src.n)] .= src
     return dest
@@ -345,7 +344,7 @@ _add_vertex!(gset::Graphset) = _add_vertices!(gset, 1)
 
 function _rem_vertices!(gset::Graphset{W}, inds) where {W}
     nrv = length(inds)
-    # checked before anything is mutated, so that bad indices cannot leave a half-shifted graphset
+    # the indices are checked before the graphset is modified, so that an error leaves it unchanged
     issorted(inds, lt=<=) || throw(ArgumentError("indices must be unique and sorted"))
 
     nold = gset.n
@@ -353,11 +352,11 @@ function _rem_vertices!(gset::Graphset{W}, inds) where {W}
     gset.n -= nrv
 
     n, m, ws = gset.n, gset.m, wordsize(W)
-    # the words of a row that held columns before the removal; the padding behind them is zero
+    # the number of words per row that contained columns before the removal (the padding words behind them are zero)
     nwords = cld(nold, ws)
     if nwords == 1 && nrv > 1
-        # One word per row is packed in a fixed number of steps, where moving runs costs a step per
-        # run. A single column is left to the shift below, which needs one step.
+        # If all columns are in one word, they are packed in a fixed number of steps, whereas the loop below needs
+        # one step per run. A single removed column is handled by the loop below, which then needs one step.
         keep = _topmask(W, nold)
         for ind in inds
             keep &= ~(one(W) << (ws - ind))
@@ -365,8 +364,8 @@ function _rem_vertices!(gset::Graphset{W}, inds) where {W}
         return _compresscolumns!(gset, keep)
     end
     for i in Base.OneTo(n)
-        # The surviving columns form runs between the removed ones. Moving each run straight to where
-        # it belongs costs one pass over the row, where shifting once per removed column costs `nrv`.
+        # The remaining columns form runs between the removed columns. Every run is moved directly to its final
+        # position, which takes one pass over the row. A shift per removed column would take `nrv` passes.
         base = (i - 1) * m
         written = 0
         previous = 0
@@ -378,8 +377,8 @@ function _rem_vertices!(gset::Graphset{W}, inds) where {W}
             end
             previous = ind
         end
-        # The last run is shifted together with the padding behind it, which leaves zeros in the
-        # columns the runs vacated, so that padding never reaches nauty.
+        # The last run is shifted together with the padding behind it. This sets the columns that the runs have left
+        # to zero, so that no stale bits are passed to nauty.
         _shifttail!(gset.words, base, nwords, previous, written)
     end
     return gset

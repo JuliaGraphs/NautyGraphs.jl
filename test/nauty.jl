@@ -258,6 +258,11 @@ using NautyGraphs: NautyOptions, NautyStatistics
                 @test !iscanon(k)
                 @test is_isomorphic(k, h)
                 @test canonical_id(k) == id
+
+                # canonizing with the default options afterwards restores the default form and the mark
+                canonize!(k)
+                @test iscanon(k)
+                @test k == h
             end
 
             # the options that record the automorphism group leave the canonical form unchanged
@@ -450,9 +455,22 @@ using NautyGraphs: NautyOptions, NautyStatistics
                 @test canonical_id(d; options) == canonical_id(g; options)
                 @test canonical(d; options)[1] == cg
                 @test is_isomorphic(d, canonical(h)[1]; options)
+
+                # calls that do not canonize `d` leave the graph and its mark unchanged
+                canonical_permutation(d; options)
+                automorphism_group(d; options)
+                nauty(d, options)
+                @test iscanon(d)
+                @test d == canonical(g)[1]
+
                 canonize!(d; options)
                 @test d == cg
                 @test !iscanon(d)
+
+                # canonizing with the default options again restores the default form and the mark
+                canonize!(d)
+                @test iscanon(d)
+                @test d == canonical(g)[1]
 
                 # buffers and options can be combined
                 @test canonical_id(g; buffer=NautyBuffer(g), options) == canonical_id(g; options)

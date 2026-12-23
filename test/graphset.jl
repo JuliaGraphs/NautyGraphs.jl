@@ -153,6 +153,36 @@ end
         end
     end
 
+    ### rows that fit in one word are packed by a separate path, whatever the removal pattern
+    function test_singleword_removal(W, A, inds, m)
+        n = size(A, 1)
+        keep = setdiff(1:n, inds)
+        gs = Graphset{W}(A, m)
+        NautyGraphs._rem_vertices!(gs, inds)
+
+        @test gs.n == length(keep)
+        @test collect(gs) == A[keep, keep]
+        # word for word, so that neither the vacated columns nor the padding words hold anything
+        @test gs.words == Graphset{W}(A[keep, keep], m).words
+        return
+    end
+    for W in (UInt8, UInt16, UInt32, UInt64, UInt128)
+        ws = NautyGraphs.wordsize(W)
+        for n in (2, 3, ws ÷ 2, ws ÷ 2 + 1, ws - 1, ws), m in (1, 2)
+            A = rand(rng, Bool, n, n)
+            patterns = [collect(1:2:n), collect(2:2:n), collect(1:(n ÷ 2)), collect((n ÷ 2 + 1):n), collect(1:n),
+                    (sort(randperm(rng, n)[1:rand(rng, 2:n)]) for _ in 1:10)...]
+            for inds in patterns
+                test_singleword_removal(W, A, inds, m)
+            end
+        end
+    end
+    # every way of removing vertices from a graphset on 8 vertices
+    A = rand(rng, Bool, 8, 8)
+    for W in (UInt8, UInt64), pattern in 0x00:0xff
+        test_singleword_removal(W, A, findall(k -> isodd(pattern >> (k - 1)), 1:8), 1)
+    end
+
     # a bulk removal has to agree with the same removals done one at a time
     for W in (UInt8, UInt64), n in (10, 70, 130)
         A = rand(rng, Bool, n, n)

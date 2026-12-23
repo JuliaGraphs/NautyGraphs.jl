@@ -272,6 +272,42 @@ end
     return
 end
 
+# Pack the columns selected by `keep` to the front of every row of a graphset whose columns all sit
+# in the first word of a row, and clear the rest of that word. Each step moves the bits that still
+# have to travel an odd multiple of `2^step` columns by `2^step`. Which bits those are depends only on
+# `keep`, so a step is the same shift and mask applied to every row, however many columns go.
+# This is the parallel-suffix compression of Warren, Hacker's Delight (2nd ed.), section 7-4,
+# mirrored to pack toward the most significant bit.
+function _compresscolumns!(gset::Graphset{W}, keep::W) where {W}
+    words, n, m = gset.words, gset.n, gset.m
+    for i in Base.OneTo(n)
+        words[(i - 1) * m + 1] &= keep
+    end
+
+    # marks the columns that have a removed column in front of them
+    blocked = ~keep >> 1
+    for step in 0:(logwordsize(W) - 1)
+        iszero(blocked) && break
+        # after the prefix XOR a bit is set if an odd number of marked columns lie in front of it
+        odd = blocked
+        for k in 0:(logwordsize(W) - 1)
+            odd ⊻= odd >> (1 << k)
+        end
+        moving = odd & keep
+        distance = 1 << step
+        keep = (keep ⊻ moving) | (moving << distance)
+        if moving != zero(W)
+            for i in Base.OneTo(n)
+                idx = (i - 1) * m + 1
+                moved = words[idx] & moving
+                words[idx] = (words[idx] ⊻ moved) | (moved << distance)
+            end
+        end
+        blocked &= ~odd
+    end
+    return gset
+end
+
 # Copy `src` into the diagonal block of `dest` starting at row and column `offset`, which is assumed
 # to be zero. Going through whole words is what makes this cheaper than a bit-by-bit broadcast.
 function _copyblock!(dest::Graphset{W}, src::Graphset{W}, offset::Integer) where {W}
@@ -314,9 +350,18 @@ function _rem_vertices!(gset::Graphset{W}, inds) where {W}
     deleteat!(gset.words, Iterators.flatten(1+(i-1)*gset.m:i*gset.m for i in inds))
     gset.n -= nrv
 
-    n, m = gset.n, gset.m
+    n, m, ws = gset.n, gset.m, wordsize(W)
     # the words of a row that held columns before the removal; the padding behind them is zero
-    nwords = cld(nold, wordsize(W))
+    nwords = cld(nold, ws)
+    if nwords == 1 && nrv > 1
+        # One word per row is packed in a fixed number of steps, where moving runs costs a step per
+        # run. A single column is left to the shift below, which needs one step.
+        keep = _topmask(W, nold)
+        for ind in inds
+            keep &= ~(one(W) << (ws - ind))
+        end
+        return _compresscolumns!(gset, keep)
+    end
     for i in Base.OneTo(n)
         # The surviving columns form runs between the removed ones. Moving each run straight to where
         # it belongs costs one pass over the row, where shifting once per removed column costs `nrv`.

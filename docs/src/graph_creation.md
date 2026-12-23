@@ -89,12 +89,14 @@ rem_vertices!(g5, [1, 3, 5]) # removes vertices 1, 3, and 5
 true
 ```
 
-### Giving memory back after a removal
-Removing vertices leaves space behind. A `SparseNautyGraph` keeps the freed slots in its edgelist, and a
-`DenseNautyGraph` keeps as many words per vertex as it had at its largest. Both are reserved capacity, so a
-graph that grows again reuses them and allocates nothing.
+### Releasing memory after removing vertices
+By default, removing vertices does not release the memory that the graph has allocated.
+A sparse graph keeps the unused entries of its edge list.
+A dense graph stores each row of the adjacency matrix in a fixed number of machine words, and this number is not reduced when vertices are removed.
+If the graph grows again later, this memory is reused and no new allocation is needed.
 
-Pass `compactify=true` to hand that space back instead, which suits a graph that has shrunk and will stay small:
+To release the unused memory, pass `compactify=true`.
+This is useful if the graph is not expected to grow again:
 ```jldoctest default; output=false
 
 g6 = NautyGraph(200)
@@ -104,23 +106,21 @@ rem_vertices!(g6, collect(51:200); compactify=true)
 true
 ```
 
-What holding the space costs differs between the two formats.
-Free slots in a sparse edgelist are never read, so keeping them is nearly free.
-The extra words of a dense graph are read by every canonization and every hash, so a dense graph that has
-shrunk by a lot is the case where compactifying pays off.
+The cost of keeping the unused memory depends on the graph format.
+For a sparse graph, the unused entries of the edge list are never read, so keeping them has almost no effect on performance.
+For a dense graph, the unused words are passed to _nauty_ in every canonization and every hash computation.
+Using `compactify=true` is therefore recommended if many vertices are removed from a dense graph.
 
-Removing vertices from a `SparseNautyGraph` also needs one scratch entry per vertex to renumber the survivors.
-`rem_vertices!` allocates that itself unless it is handed a `buffer`, which is worth hoisting out of a loop that
-shrinks a graph over and over.
+Removing vertices from a sparse graph additionally requires working memory with one entry per vertex.
+By default, this memory is allocated in every call.
+To avoid the allocation in repeated calls, pass a preallocated vector as the `buffer` keyword argument.
 
-!!! note "Reading a graph does not modify it"
-    Hashing, comparing, iterating the edges, and canonization functions that return a result rather than
-    changing the graph, such as [`canonical_id`](@ref) and [`canonical_permutation`](@ref), all leave a graph
-    exactly as they found it. Any number of tasks may therefore read one graph at the same time.
+!!! note "Thread safety"
+    Functions that do not modify a graph can be called on the same graph from several tasks at the same time.
+    This includes hashing, comparison, iteration over the edges, and the canonization functions that return a result without modifying the graph, such as [`canonical_id`](@ref) and [`canonical_permutation`](@ref).
 
-    Modifying a graph is a different matter: [`canonize!`](@ref), the functions on this page, and
-    [`setlabels!`](@ref) must not run alongside anything else touching the same graph. A `NautyBuffer`
-    is scratch space that belongs to one task at a time as well.
+    Functions that modify a graph, such as [`canonize!`](@ref), [`setlabels!`](@ref) and the functions described on this page, must not be called while another task accesses the same graph.
+    A `NautyBuffer` must also be used by only one task at a time.
 
 ### Edge labeled graphs
 NautyGraphs.jl does not support edge labels. However, it is possible to manually represent any edge-labeled graph as a (larger)

@@ -235,6 +235,51 @@ using NautyGraphs: NautyOptions, NautyStatistics
             canonize!(g)
             @test iscanon(g)
         end
+
+        # a graph is only marked as canonical if it has the canonical form of the default options,
+        # because `is_isomorphic` and `canonical_id` do not call nauty for a marked graph
+        for G in (NautyGraph, SpNautyGraph)
+            g = G(path_graph(4); vertex_labels=[1, 0, 0, 0])
+            h = G(path_graph(4); vertex_labels=[0, 0, 0, 1])
+            canonize!(h)
+            id = canonical_id(h)
+
+            for options in ((; ignorelabels=true), (; digraph_or_loops=false))
+                k = copy(g)
+                nauty(k; canonize=true, options...)
+                @test !iscanon(k)
+                @test is_isomorphic(k, h)
+                @test canonical_id(k) == id
+
+                # the mark of an earlier canonization does not survive either
+                k = copy(g)
+                canonize!(k)
+                nauty(k; canonize=true, options...)
+                @test !iscanon(k)
+                @test is_isomorphic(k, h)
+                @test canonical_id(k) == id
+            end
+
+            # the options that record the automorphism group leave the canonical form unchanged
+            k = copy(g)
+            nauty(k; canonize=true, generators=true, exact_order=true)
+            @test iscanon(k)
+            @test k == h
+
+            # options passed as a `NautyOptions` follow the same rule
+            k = copy(g)
+            nauty(k, NautyOptions(k); canonize=true)
+            @test iscanon(k)
+            @test k == h
+            for options in (NautyOptions(g; ignorelabels=true), NautyOptions(NautyOptions(g); tc_level=0),
+                            NautyOptions(NautyOptions(g); schreier=true))
+                k = copy(g)
+                nauty(k, options; canonize=true)
+                @test !iscanon(k)
+                @test is_isomorphic(k, h)
+                @test canonical_id(k) == id
+            end
+        end
     end
 
         @testset "thread safety" begin

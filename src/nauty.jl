@@ -466,6 +466,12 @@ exact group order each cost an extra callback into Julia, so they have to be req
 
 !!! warning
 
+    Options such as `digraph_or_loops` and `ignorelabels` change the canonical form.
+    With `canonize=true`, the vertices of `g` are then permuted into the canonical order for these options, which differs from the order that [`canonize!`](@ref) produces.
+    Canonical forms are only comparable with `==` if they were computed with the same options.
+
+!!! warning
+
     Nauty reports the automorphism group in terms of `g`'s vertex numbering on input. With
     `canonize=true` that numbering is replaced, so the returned orbits and generators are rewritten
     to match the canonized `g` and do *not* refer to the graph that was passed in.
@@ -494,6 +500,27 @@ function nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buf
             generators, options.userlevelproc != C_NULL)
 end
 
+# Return `true` if nauty computes the same canonical form of `g` with `options` as with the default
+# options. Every field is compared, except for those that only control nauty's output and the two
+# callbacks that record the automorphism group.
+function _isdefaultcanon(g::AbstractNautyGraph, options::NautyOptions)
+    default = NautyOptions(g)
+    return options.getcanon == default.getcanon &&
+        options.digraph == default.digraph &&
+        options.defaultptn == default.defaultptn &&
+        options.userrefproc == default.userrefproc &&
+        options.usernodeproc == default.usernodeproc &&
+        options.usercanonproc == default.usercanonproc &&
+        options.invarproc == default.invarproc &&
+        options.tc_level == default.tc_level &&
+        options.mininvarlevel == default.mininvarlevel &&
+        options.maxinvarlevel == default.maxinvarlevel &&
+        options.invararg == default.invararg &&
+        options.dispatch == default.dispatch &&
+        options.schreier == default.schreier &&
+        options.extra_options == default.extra_options
+end
+
 # Everything `nauty` does apart from building the `AutomorphismGroup`, which its callers assemble
 # themselves so that the keyword method can fold its flags away and infer a concrete type.
 function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::NautyBuffer)
@@ -506,7 +533,12 @@ function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::
     end
 
     _fillcanon!(buffer, g, options)
-    canonize && _copycanon!(g, buffer.canong, buffer.lab)
+    if canonize
+        _copycanon!(g, buffer.canong, buffer.lab)
+        # `canonize!`, `is_isomorphic` and `canonical_id` skip the nauty call for a graph that is marked
+        # as canonical, so the mark is only valid for the canonical form of the default options
+        g.iscanon = _isdefaultcanon(g, options)
+    end
 
     # both of these are handed to the caller and outlive the buffer, so they get copied out
     return Vector{Int}(buffer.lab), Vector{Int}(buffer.orbits), buffer.statistics

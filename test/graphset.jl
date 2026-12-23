@@ -228,4 +228,26 @@ end
         @test _maybe_copy_active_words(gs) == collect(active_words(gs))
         @test _maybe_copy_active_words(gs) == Graphset{UInt64}(collect(gs)).words
     end
+
+    @testset "_copyblock!" begin
+        # graphsets of equal word type have their own method, which copies whole words
+        wordtypes = (UInt8, UInt16, UInt32, UInt64, UInt128)
+        for (W, V) in zip(wordtypes, (UInt16, UInt32, UInt64, UInt128, UInt8))
+            sametype = which(NautyGraphs._copyblock!, (Graphset{W}, Graphset{W}, Int))
+            mixedtype = which(NautyGraphs._copyblock!, (Graphset{W}, Graphset{V}, Int))
+            @test sametype != mixedtype
+        end
+
+        for W in wordtypes, V in (W, UInt32), n in (0, 1, 7, 8, 9, 65, 130), offset in (0, 1, 7, 8, 63, 64, 65)
+            A = rand(rng, Bool, n, n)
+            dest = Graphset{W}(offset + n + 3)
+            @test NautyGraphs._copyblock!(dest, Graphset{V}(A), offset) === dest
+
+            reference = zeros(Bool, offset + n + 3, offset + n + 3)
+            reference[(offset + 1):(offset + n), (offset + 1):(offset + n)] = A
+            @test collect(dest) == reference
+            # no bit outside the block is set, including the inactive bits of each row
+            @test sum(count_ones, dest.words; init=0) == sum(A)
+        end
+    end
 end

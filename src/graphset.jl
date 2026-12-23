@@ -310,7 +310,9 @@ end
 
 # Copy `src` into the diagonal block of `dest` starting at row and column `offset`, which is assumed
 # to be zero. Going through whole words is what makes this cheaper than a bit-by-bit broadcast.
-function _copyblock!(dest::Graphset{W}, src::Graphset{W}, offset::Integer) where {W}
+# The bound on `W` is required: without it, the method for graphsets of any word types below is the
+# more specific one, and this method is never called.
+function _copyblock!(dest::Graphset{W}, src::Graphset{W}, offset::Integer) where {W<:Unsigned}
     ws = wordsize(W)
     for i in Base.OneTo(src.n)
         destbase = (offset + i - 1) * dest.m

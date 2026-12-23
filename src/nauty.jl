@@ -224,6 +224,7 @@ _resize_canong!(canong::SparseGraphRep, ::SparseNautyGraph) = canong # nauty siz
 # Run nauty on `g`, leaving the canonical graph in `buffer.canong` and the canonical permutation in
 # `buffer.lab`. Both are only valid until `buffer` is used again.
 function _fillcanon!(buffer::NautyBuffer, g::AbstractNautyGraph, options::NautyOptions=NautyOptions(g))
+    _checkoptions(g, options)
     _prepare!(buffer, g)
 
     collecting = has_automorphism_callbacks(options)
@@ -466,6 +467,12 @@ exact group order each cost an extra callback into Julia, so they have to be req
 
 !!! warning
 
+    Options such as `digraph_or_loops` and `ignorelabels` change the canonical form.
+    With `canonize=true`, the vertices of `g` are then permuted into the canonical order for these options, which differs from the order that [`canonize!`](@ref) produces.
+    Canonical forms are only comparable with `==` if they were computed with the same options.
+
+!!! warning
+
     Nauty reports the automorphism group in terms of `g`'s vertex numbering on input. With
     `canonize=true` that numbering is replaced, so the returned orbits and generators are rewritten
     to match the canonized `g` and do *not* refer to the graph that was passed in.
@@ -494,9 +501,40 @@ function nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buf
             generators, options.userlevelproc != C_NULL)
 end
 
-# Everything `nauty` does apart from building the `AutomorphismGroup`, which its callers assemble
-# themselves so that the keyword method can fold its flags away and infer a concrete type.
-function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::NautyBuffer)
+# Return `true` if nauty computes the same canonical form of `g` with `options` as with the default
+# options. Every field is compared, except for those that only control nauty's output and the two
+# callbacks that record the automorphism group.
+function _isdefaultcanon(g::AbstractNautyGraph, options::NautyOptions)
+    default = NautyOptions(g)
+    return options.getcanon == default.getcanon &&
+        options.digraph == default.digraph &&
+        options.defaultptn == default.defaultptn &&
+        options.userrefproc == default.userrefproc &&
+        options.usernodeproc == default.usernodeproc &&
+        options.usercanonproc == default.usercanonproc &&
+        options.invarproc == default.invarproc &&
+        options.tc_level == default.tc_level &&
+        options.mininvarlevel == default.mininvarlevel &&
+        options.maxinvarlevel == default.maxinvarlevel &&
+        options.invararg == default.invararg &&
+        options.dispatch == default.dispatch &&
+        options.schreier == default.schreier &&
+        options.extra_options == default.extra_options
+end
+_isdefaultcanon(::AbstractNautyGraph, ::Nothing) = true
+
+# `nothing` stands for the default options of the graph that nauty runs on.
+@inline _resolveoptions(g::AbstractNautyGraph, ::Nothing) = NautyOptions(g)
+@inline _resolveoptions(::AbstractNautyGraph, options::NautyOptions) = options
+
+# Return `true` if the stored vertex order of `g` is its canonical form for `options`, in which case
+# nauty does not have to be called. A graph is only marked as canonical for the default options.
+@inline _hascanonform(g::AbstractNautyGraph, options) = iscanon(g) && _isdefaultcanon(g, options)
+
+function _checkoptions(g::AbstractNautyGraph, options::NautyOptions)
+    if options.dispatch != NautyOptions(g).dispatch
+        throw(ArgumentError("Nauty options need to match the type of the input graph. Make sure to instantiate options with `NautyOptions(g)` for a graph `g` of the same type as the input graph."))
+    end
     if is_directed(g) && !isone(options.digraph)
         throw(ArgumentError("Nauty options need to match the directedness of the input graph. Make sure to instantiate options with `digraph=true` if the input graph is directed."))
     end
@@ -504,9 +542,14 @@ function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::
         # Right now, all implemented functionality is based on computing the canonical form, so it makes no sense to run nauty without computing it.
         throw(ArgumentError("`options.getcanon` needs to be enabled."))
     end
+    return
+end
 
+# Everything `nauty` does apart from building the `AutomorphismGroup`, which its callers assemble
+# themselves so that the keyword method can fold its flags away and infer a concrete type.
+function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::NautyBuffer)
     _fillcanon!(buffer, g, options)
-    canonize && _copycanon!(g, buffer.canong, buffer.lab)
+    canonize && _copycanon!(g, buffer.canong, buffer.lab, _isdefaultcanon(g, options))
 
     # both of these are handed to the caller and outlive the buffer, so they get copied out
     return Vector{Int}(buffer.lab), Vector{Int}(buffer.orbits), buffer.statistics
@@ -538,15 +581,20 @@ end
 end
 
 """
-    automorphism_group(g::AbstractNautyGraph; buffer=NautyBuffer(g))
+    automorphism_group(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
 Return the [`AutomorphismGroup`](@ref) of `g`, containing the exact order, vertex orbits, and generators.
 
 Use [`nauty`](@ref) instead to also get the canonical permutation, or to skip the parts of the
 computation you do not need. Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
+
+Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
 """
-function automorphism_group(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g))
-    return nauty(g; generators=true, exact_order=true, buffer)[2]
+function automorphism_group(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing)
+    collecting = NautyOptions(_resolveoptions(g, options); generators=true, exact_order=true)
+    _, orbits, statistics = _nauty(g, collecting, false, buffer)
+    return _automorphism_group(statistics, orbits, true, true)
 end
 
 @inline function _automorphism_group(statistics::NautyStatistics, orbits, generators, exact_order)
@@ -561,111 +609,132 @@ end
 end
 
 """
-    canonize!(g::AbstractNautyGraph; buffer=NautyBuffer(g))
+    canonize!(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
 Reorder `g`'s vertices into canonical order and return the permutation used.
 
 Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
 
+Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
+Canonical forms are only comparable if they were computed with the same options.
+With options that change the canonical form, `g` is not marked as canonical (see [`iscanon`](@ref)), so later calls run nauty again.
+
 See also [`nauty`](@ref) and [`canonical_permutation`](@ref) for other tools related to canonization.
 """
 function canonize! end
 
-function canonize!(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g))
-    iscanon(g) && return collect(1:nv(g))
-    _fillcanon!(buffer, g)
-    _copycanon!(g, buffer.canong, buffer.lab)
+function canonize!(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing)
+    _hascanonform(g, options) && return collect(1:nv(g))
+    _fillcanon!(buffer, g, _resolveoptions(g, options))
+    _copycanon!(g, buffer.canong, buffer.lab, _isdefaultcanon(g, options))
     return Vector{Int}(buffer.lab)
 end
 
 """
-    canonical(g::AbstractNautyGraph; buffer=NautyBuffer(g))
+    canonical(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
 Return a canonized copy of `g` and the canonical permutation.
 
 Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
 
+Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
+Canonical forms are only comparable if they were computed with the same options.
+
 See also [`canonize!`](@ref), which canonizes in place and returns only the permutation.
 """
 function canonical end
 
-function canonical(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g))
+function canonical(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing)
     h = copy(g)
-    return h, canonize!(h; buffer)
+    return h, canonize!(h; buffer, options)
 end
 
-function canonical(g::DenseNautyGraph{D,W}; buffer::NautyBuffer=NautyBuffer(g)) where {D,W}
-    iscanon(g) && return copy(g), collect(1:nv(g))
-    _fillcanon!(buffer, g)
+function canonical(g::DenseNautyGraph{D,W}; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing) where {D,W}
+    _hascanonform(g, options) && return copy(g), collect(1:nv(g))
+    _fillcanon!(buffer, g, _resolveoptions(g, options))
     # the buffer keeps its own `canong`, so the new graph gets a copy of it
-    return DenseNautyGraph{D,W}(copy(buffer.canong), g._labels[buffer.lab], g.ne, true),
+    return DenseNautyGraph{D,W}(copy(buffer.canong), g._labels[buffer.lab], g.ne, _isdefaultcanon(g, options)),
             Vector{Int}(buffer.lab)
 end
 
-function _copycanon!(g::DenseNautyGraph, canong::Graphset, canonperm)
+# `canonize!`, `is_isomorphic` and `canonical_id` do not call nauty for a graph that is marked as
+# canonical, so `iscanon` must only be `true` for the canonical form of the default options.
+function _copycanon!(g::DenseNautyGraph, canong::Graphset, canonperm, iscanon::Bool)
     copy!(g.graphset, canong)
     permute!(g._labels, canonperm)
-    g.iscanon = true
+    g.iscanon = iscanon
     return
 end
-function _copycanon!(g::SparseNautyGraph, canong::SparseGraphRep, canonperm)
+function _copycanon!(g::SparseNautyGraph, canong::SparseGraphRep, canonperm, iscanon::Bool)
     _unsafe_copyfromsparsegraphrep!(g, canong)
     permute!(g._labels, canonperm)
-    g.iscanon = true
+    g.iscanon = iscanon
     return
 end
 
 
 """
-    canonical_permutation(g::AbstractNautyGraph; buffer=NautyBuffer(g))
+    canonical_permutation(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
 Return the permutation `p` needed to canonize `g`, meaning that `g[p]` is canonical.
 
 Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
 
+Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
+Canonical forms are only comparable if they were computed with the same options.
+
 See also [`nauty`](@ref) and [`canonize!`](@ref) for other tools related to canonization.
 """
 function canonical_permutation end
 
-function canonical_permutation(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g))
-    iscanon(g) && return collect(1:nv(g))
-    _fillcanon!(buffer, g)
+function canonical_permutation(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing)
+    _hascanonform(g, options) && return collect(1:nv(g))
+    _fillcanon!(buffer, g, _resolveoptions(g, options))
     return Vector{Int}(buffer.lab)
 end
 
 """
     is_isomorphic(g::AbstractNautyGraph, h::AbstractNautyGraph;
-                  buffers=(NautyBuffer(g), NautyBuffer(h)))
+                  buffers=(NautyBuffer(g), NautyBuffer(h)), options=nothing)
 
 Check whether two graphs `g` and `h` are isomorphic to each other by comparing their canonical forms.
 
 Pass two [`NautyBuffer`](@ref)s to reuse the working memory across calls.
+
+Pass [`NautyOptions`](@ref) as `options` to run nauty on both graphs with these options instead of the default options.
+In that case, `g` and `h` must have the same type.
 """
 function is_isomorphic end
 
-function is_isomorphic(g::DenseNautyGraph, h::DenseNautyGraph; buffers=(NautyBuffer(g), NautyBuffer(h)))
-    iscanon(g) && iscanon(h) && return g == h
-    return _is_isomorphic(g, h, buffers...)
+function is_isomorphic(g::DenseNautyGraph, h::DenseNautyGraph; buffers=(NautyBuffer(g), NautyBuffer(h)),
+        options::Union{Nothing,NautyOptions}=nothing)
+    _hascanonform(g, options) && _hascanonform(h, options) && return g == h
+    return _is_isomorphic(g, h, buffers..., options)
 end
 
-function is_isomorphic(g::SparseNautyGraph, h::SparseNautyGraph; buffers=(NautyBuffer(g), NautyBuffer(h)))
-    iscanon(g) && iscanon(h) && return g == h
-    return _is_isomorphic(g, h, buffers...)
+function is_isomorphic(g::SparseNautyGraph, h::SparseNautyGraph; buffers=(NautyBuffer(g), NautyBuffer(h)),
+        options::Union{Nothing,NautyOptions}=nothing)
+    _hascanonform(g, options) && _hascanonform(h, options) && return g == h
+    return _is_isomorphic(g, h, buffers..., options)
 end
 
 # Both canonical forms have to be alive at once to be compared, so this takes a buffer per graph.
 # Running both graphs through a single buffer would compare the second result against itself.
-function _is_isomorphic(g, h, bufferg::NautyBuffer, bufferh::NautyBuffer)
+function _is_isomorphic(g, h, bufferg::NautyBuffer, bufferh::NautyBuffer, options)
     bufferg === bufferh && throw(ArgumentError("comparing two graphs needs two distinct buffers"))
-    _fillcanon!(bufferg, g)
-    _fillcanon!(bufferh, h)
+    _fillcanon!(bufferg, g, _resolveoptions(g, options))
+    _fillcanon!(bufferh, h, _resolveoptions(h, options))
     return bufferg.canong == bufferh.canong &&
            view(g._labels, bufferg.lab) == view(h._labels, bufferh.lab)
 end
 ≃(g::AbstractNautyGraph, h::AbstractNautyGraph) = is_isomorphic(g, h)
 
 """
-    canonical_id(g::AbstractNautyGraph; buffer=NautyBuffer(g))
+    canonical_id(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
 Hash the canonical version of `g`, using the first 128 bits returned by the SHA256 algorithm.
 
@@ -678,25 +747,30 @@ Equal ids imply isomorphism only up to hash collisions.
     types _cannot_ be compared using their canonical ids.
 
 Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
+
+Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
+Canonical ids are only comparable if they were computed with the same options.
 """
 function canonical_id(::AbstractNautyGraph) end
 
-function canonical_id(g::DenseNautyGraph; buffer::NautyBuffer=NautyBuffer(g))
-    if iscanon(g)
+function canonical_id(g::DenseNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing)
+    if _hascanonform(g, options)
         return _SHAhash(g.graphset, g._labels)
     else
         # nothing here outlives the buffer, so it is read rather than copied out
-        _fillcanon!(buffer, g)
+        _fillcanon!(buffer, g, _resolveoptions(g, options))
         return _SHAhash(buffer.canong, @view g._labels[buffer.lab])
     end
 end
 
-function canonical_id(g::SparseNautyGraph; buffer::NautyBuffer=NautyBuffer(g))
+function canonical_id(g::SparseNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
+        options::Union{Nothing,NautyOptions}=nothing)
     # needs to work for 0 vertices
-    if iscanon(g)
+    if _hascanonform(g, options)
         return _SHAhash_adjacency(g, g._labels)
     else
-        _fillcanon!(buffer, g)
+        _fillcanon!(buffer, g, _resolveoptions(g, options))
         sortlists!(buffer.canong)
         return _SHAhash_adjacency(buffer.canong, @view g._labels[buffer.lab])
     end

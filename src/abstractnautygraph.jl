@@ -41,10 +41,10 @@ end
 """
     iscanon(g::AbstractNautyGraph)
 
-Return true if `g` has previously been canonized.
+Return true if `g` has previously been canonized with the default options of nauty.
 
 `iscanon(g) == false` does not necessarily imply that `g` is not in canonical form, it just means `g` has never
-been explicitly canonized. This function should be considered internal and may be removed in future versions.
+been explicitly canonized with the default options. This function should be considered internal and may be removed in future versions.
 """
 @inline iscanon(g::AbstractNautyGraph) = g.iscanon
 

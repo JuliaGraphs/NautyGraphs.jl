@@ -59,6 +59,24 @@ true
 
 A sparse graph format is also available via `SpNautyGraph`.
 
+## Automorphism groups
+Use `automorphism_group(g)` to compute the automorphism group of a graph.
+The result can be queried with `order`, `orbits` and `generators`:
+```julia-repl
+julia> path = NautyGraph([0 1 0 0; 1 0 1 0; 0 1 0 1; 0 0 1 0]);
+
+julia> autg = automorphism_group(path)
+AutomorphismGroup
+  order       2
+  vertices    4
+  orbits      2
+  generators  1
+
+julia> generators(autg)
+1-element Vector{Vector{Int64}}:
+ [4, 3, 2, 1]
+```
+
 ## See also
 - [_nauty_ & _traces_](https://pallini.di.uniroma1.it/)
 - [Nauty.jl](https://github.com/bovine3dom/Nauty.jl)

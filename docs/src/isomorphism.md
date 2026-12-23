@@ -84,12 +84,11 @@ If you want to compare graph hashes without checking for collisions, it is stron
 the cryptographically secure SHA256 hash algorithm. This should provide sufficient collision resistance for most applications.
 However, note that the output of`canonical_id` depends on the type of the input graph, meaning that `canonical_id(g1::NautyGraph)` will not be equal to `canonical_id(g2::SpNautyGraph)`, even if `g1` and `g2` are isomorphic to each other. If required, you need to manually convert the graphs to the same type.
 
-## Reusing memory across many graphs
-Every call that runs nauty needs some working memory: the arrays nauty permutes, and the canonical graph it writes.
-By default each call allocates that memory and throws it away again, which is wasteful in a loop over many graphs.
-
-Pass a [`NautyBuffer`](@ref) to reuse it instead.
-Its size adapts to whatever graph it is used with, so one buffer serves a whole loop:
+## Reusing memory for many graphs
+Every function that runs nauty needs working memory for the arrays that nauty operates on and for the canonical graph.
+By default, this memory is allocated in every call.
+If many graphs are processed, these allocations can be avoided with a [`NautyBuffer`](@ref), which is passed as the `buffer` keyword argument.
+A buffer is resized automatically, so the same buffer can be used for graphs with different numbers of vertices, as long as they have the same type:
 
 ```jldoctest isomorph
 julia> graphs = [NautyGraph([Edge(1, 2), Edge(2, 3), Edge(3, k)]) for k in 4:9];
@@ -102,14 +101,14 @@ julia> ids == [canonical_id(g) for g in graphs]
 true
 ```
 
-With a buffer the amount of memory a call allocates no longer grows with the graph, and `canonize!`, `canonical`,
-`canonical_permutation`, `nauty` and `automorphism_group` all accept one as well.
+`canonize!`, `canonical`, `canonical_permutation`, `nauty` and `automorphism_group` accept a `buffer` in the same way.
+`is_isomorphic` runs nauty on two graphs, and it therefore takes two buffers as the `buffers` keyword argument.
 
-!!! warning "A buffer's contents only live until the next run"
+!!! warning "A buffer is overwritten by every call"
 
-    A run overwrites the whole buffer, so anything read out of it must be copied before the buffer is used again.
-    Results that a function returns are already copies and are safe to keep.
-    Comparing two graphs is the one case that needs two buffers, because both canonical forms have to be alive at once, so `is_isomorphic` takes a `buffers` pair rather than a single `buffer`.
+    Every call overwrites the contents of the buffer.
+    A buffer must therefore not be used by several tasks at the same time, and the two buffers that are passed to `is_isomorphic` must be different.
+    The results that a function returns are copies, which stay valid when the buffer is used again.
 
 ## Running nauty with different options
 By default, all functions on this page run _nauty_ with the same options.

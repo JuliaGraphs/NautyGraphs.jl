@@ -10,16 +10,14 @@ const _LEVEL_CALLBACK = Ref(C_NULL)
 """
     NautyOptions
 
-Records all options that affect nauty's execution. Mirrors nauty's `optionblk`, see the nauty manual for details.
+Options that control a run of nauty.
+The fields mirror nauty's `optionblk` structure, see the nauty user guide for a description of each field.
 
 !!! warning "Options can change the canonical form"
 
-    Nauty documents `digraph`, `defaultptn`, `tc_level`, `userrefproc`, `invarproc`,
-    `mininvarlevel`, `maxinvarlevel` and `invararg`  as affecting the canonical
-    labeling. Canonical forms (and hence [`canonical_id`](@ref)) are only comparable between
-    graphs processed with the same values for these fields. In particular `digraph=true` on an
-    undirected graph is legal but both slower and, in general, a *different* canonical labeling
-    than `digraph=false`.
+    The fields `digraph`, `defaultptn`, `tc_level`, `userrefproc`, `invarproc`, `mininvarlevel`, `maxinvarlevel` and `invararg` affect the canonical labeling that nauty computes.
+    Canonical forms and the values of [`canonical_id`](@ref) are only comparable between graphs that were processed with the same values of these fields.
+    For example, an undirected graph can be processed with `digraph=true` or with `digraph=false`, but the two canonical forms are different in general.
 """
 struct NautyOptions
     getcanon::Cint # Warning: setting getcanon to false means that nauty will NOT compute the canonical representative, which may lead to unexpected results.
@@ -53,22 +51,19 @@ end
     NautyOptions(g::AbstractNautyGraph; digraph_or_loops=true, ignorelabels=false,
                  generators=false, exact_order=false)
 
-Build the options for running nauty on graph `g`.
+Construct the options for running nauty on `g`, or on any other graph of the same type as `g`.
 
 # Keyword arguments
-- `digraph_or_loops`: must be `true` if `g` is directed or has loops. Setting it
-  to `false` for a simple undirected graph is faster, but changes the canonical form.
-- `ignorelabels`: if `true`, all vertices are treated as having the same
-  label, so `g`'s vertex labels are ignored.
-- `generators`: if `true`, collect the generators of the automorphism group.
-- `exact_order`: if `true`, collect the subgroup indices needed to report the automorphism group's
-  [`order`](@ref) as an exact integer rather than a `Float64`.
+- `digraph_or_loops`: must be `true` if the graph is directed or has loops.
+  For an undirected graph without loops, `false` can make nauty faster, but it changes the canonical form.
+- `ignorelabels`: if `true`, nauty treats all vertices as if they had the same label.
+- `generators`: if `true`, the generators of the automorphism group are recorded.
+- `exact_order`: if `true`, the [`order`](@ref) of the automorphism group is computed as an exact integer instead of a `Float64`.
 
 !!! warning
 
-    Setting `digraph_or_loops` to `false` if `g` is directed or contains loops will lead to silently wrong results.
-    Even if `digraph_or_loops=false` is valid, this option may change the canonical form, and with it graph hashes
-    and `canonical_id`.
+    For an undirected graph with loops, `digraph_or_loops=false` leads to wrong results without an error.
+    For a directed graph, it leads to an `ArgumentError` when nauty is run.
 """
 @generated function NautyOptions(::DenseNautyGraph{D,W}; digraph_or_loops=true, ignorelabels=false,
         generators=false, exact_order=false) where {D,W}
@@ -98,10 +93,12 @@ end
 """
     NautyOptions(options::NautyOptions; kwargs...)
 
-Copy `options`, overriding the given fields.
+Return a copy of `options` in which the fields given as keyword arguments are replaced.
 
-`generators` and `exact_order` are named as in [`NautyOptions(::AbstractNautyGraph)`](@ref) rather
-than after the fields they set.
+# Keyword arguments
+- `getcanon`, `digraph`, `writeautoms`, `writemarkers`, `defaultptn`, `cartesian`, `linelength`, `tc_level`, `mininvarlevel`, `maxinvarlevel`, `invararg`, `schreier`: the new value of the field with the same name.
+- `generators`: if `true`, the generators of the automorphism group are recorded, and if `false`, they are not.
+- `exact_order`: if `true`, the [`order`](@ref) of the automorphism group is computed as an exact integer, and if `false`, as a `Float64`.
 """
 @inline function NautyOptions(options::NautyOptions;
         getcanon=options.getcanon, digraph=options.digraph, writeautoms=options.writeautoms,
@@ -125,8 +122,8 @@ end
 """
     NautyStatistics
 
-Records the statistics nauty reports about a run. Mirrors nauty's `statsblk`, see the nauty
-manual for details.
+Statistics that nauty reports about a run.
+The fields mirror nauty's `statsblk` structure, see the nauty user guide for a description of each field.
 """
 mutable struct NautyStatistics
     grpsize1::Cdouble
@@ -147,24 +144,24 @@ end
 """
     NautyStatistics()
 
-Build a zeroed set of statistics for nauty to write into.
+Construct statistics in which all fields are zero.
 """
 NautyStatistics() = NautyStatistics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 """
     NautyBuffer
 
-The working memory of a nauty run: everything nauty is handed to write into, namely the `lab`,
-`ptn` and `orbits` arrays, the canonical graph `canong`, and the [`NautyStatistics`](@ref).
+Working memory for a run of nauty.
+A buffer holds everything that nauty writes to: its internal arrays, the canonical graph and the [`NautyStatistics`](@ref).
 
-Every function that runs nauty allocates one of these unless it is given a buffer to use instead,
-so passing one keeps a loop over many graphs from allocating.
+Every function that runs nauty allocates a new buffer, unless a buffer is passed as a keyword argument.
+Passing the same buffer to many calls avoids these allocations.
 
-!!! warning 
+!!! warning
 
-    A run overwrites the whole buffer, so anything read out of it has to be copied before the
-    buffer is used again. In particular two graphs cannot be compared by running both through the
-    same buffer. A buffer must not be shared between tasks that run concurrently.
+    Every run of nauty overwrites the contents of the buffer.
+    A buffer must therefore not be used by several tasks at the same time, and two graphs that are compared need two different buffers.
+    The results that the functions of this package return are copies, which stay valid when the buffer is used again.
 
 # Examples
 ```julia
@@ -183,8 +180,10 @@ end
 """
     NautyBuffer(g::AbstractNautyGraph)
 
-Build a buffer for running nauty on `g`. It grows to fit whatever graph it is later used with, so
-one buffer serves graphs of any size, as long as they have the same type as `g`.
+Construct a buffer for running nauty on `g`.
+
+The buffer can be used for every graph of the same type as `g`.
+It is resized automatically if a graph has a different number of vertices.
 """
 function NautyBuffer(g::DenseNautyGraph{D,W}) where {D,W}
     n = nv(g)
@@ -310,10 +309,9 @@ end
 """
     AutomorphismGroup
 
-The automorphism group of a graph, as reported by [`automorphism_group`](@ref) or [`nauty`](@ref).
+The automorphism group of a graph, as returned by [`automorphism_group`](@ref) and [`nauty`](@ref).
 
-Read it through [`order`](@ref), [`orbits`](@ref), [`orbit_partition`](@ref) and
-[`generators`](@ref).
+Use [`order`](@ref), [`orbits`](@ref), [`orbit_partition`](@ref) and [`generators`](@ref) to access its properties.
 """
 struct AutomorphismGroup{S,G}
     order::S
@@ -324,42 +322,44 @@ end
 """
     order(autg::AutomorphismGroup)
 
-Return the order of `autg`, which is the number of group elements.
+Return the order of `autg`, which is the number of automorphisms in the group.
 
-The result is an exact `BigInt` if the group was computed with `exact_order=true`. Otherwise it is
-a `Float64`, which carries about 16 significant digits, is exact up to roughly `10^12`.
+The result is an exact `BigInt` if the group was computed with `exact_order=true`.
+Otherwise, it is a `Float64`, which is exact only for orders below about `10^10` and has a relative error of about `1e-16` for larger orders.
 """
 order(autg::AutomorphismGroup) = autg.order
 
 """
     generators(autg::AutomorphismGroup)
 
-Return the generating permutations of `autg`. Generator `p` maps vertex `i` to `p[i]`.
+Return a set of permutations that generate `autg`.
+A generator `p` maps vertex `i` to vertex `p[i]`.
 
-The identity belongs to every automorphism group and is never listed as a generator, so a graph
-with no symmetry has an empty generating set rather than a single identity permutation.
+The identity is never included.
+If the group contains only the identity, the set of generators is therefore empty.
 
-The generators are only available if the group was computed with `generators=true`.
+Return `nothing` if the group was computed without `generators=true`.
 """
 generators(autg::AutomorphismGroup) = autg.generators
 
 """
     orbits(autg::AutomorphismGroup)
 
-Return the vertex orbits of `autg`, labeled by their smallest vertex.
+Return the vertex orbits of `autg` as a vector `o`, where `o[i]` is the smallest vertex in the orbit of vertex `i`.
+Two vertices `i` and `j` are in the same orbit if and only if `o[i] == o[j]`.
 
-Vertices `i` and `j` share an orbit exactly if `orbits(autg)[i] == orbits(autg)[j]`. See
-[`orbit_partition`](@ref) to get the orbits as separate vectors instead.
+See also [`orbit_partition`](@ref), which returns every orbit as a separate vector.
 """
 orbits(autg::AutomorphismGroup) = autg.orbits
 
 """
     orbit_partition(autg::AutomorphismGroup)
 
-Return the vertex orbits of `autg` as a vector of vertex vectors.
+Return the vertex orbits of `autg` as a vector of vectors, each of which contains the vertices of one orbit.
+The orbits are ordered by their smallest vertex, and the vertices of each orbit are in increasing order.
 
-Both the orbits and the vertices within each orbit come out in increasing order. This allocates one
-vector per orbit, so prefer [`orbits`](@ref) when the labelling is enough.
+This function allocates one vector per orbit.
+Use [`orbits`](@ref) if it is sufficient to know which orbit each vertex belongs to.
 """
 function orbit_partition(autg::AutomorphismGroup)
     orbits = autg.orbits
@@ -450,38 +450,35 @@ function _renumber_orbits!(orbits, canonperm, inverse, scratch)
     return
 end
 
+function nauty end
+
 """
     nauty(g::AbstractNautyGraph; canonize=false, buffer=NautyBuffer(g), options...)
-    nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buffer=NautyBuffer(g))
 
-Compute a graph `g`'s canonical permutation and [`AutomorphismGroup`](@ref). If `canonize=true`,
-`g` will additionally be canonized in-place.
+Compute a graph `g`'s canonical permutation and [`AutomorphismGroup`](@ref).
 
-Every keyword other than `canonize` and `buffer` is passed on to [`NautyOptions`](@ref), so
-`generators`, `exact_order`, `digraph_or_loops` and `ignorelabels` can all be set here. Pass a
-[`NautyBuffer`](@ref) to reuse the working memory across calls. Instead of the option keywords,
-you can also pass `NautyOptions` directly.
+The automorphism group always contains the vertex orbits and the group order as a `Float64`.
+The generators and the exact group order require additional work and are only computed if `generators=true` or `exact_order=true` is passed.
 
-The orbits and an approximate group order come for free with every run. The generators and the
-exact group order each cost an extra callback into Julia, so they have to be requested.
+# Keyword arguments
+- `canonize`: if `true`, `g` is additionally canonized in-place.
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+- `options...`: all other keyword arguments are passed to [`NautyOptions`](@ref).
+  These are `digraph_or_loops`, `ignorelabels`, `generators` and `exact_order`.
 
 !!! warning
 
     Options such as `digraph_or_loops` and `ignorelabels` change the canonical form.
-    With `canonize=true`, the vertices of `g` are then permuted into the canonical order for these options, which differs from the order that [`canonize!`](@ref) produces.
+    With `canonize=true`, the vertices of `g` are then permuted into the canonical order for these options, which differs from the order that [`canonize!`](@ref) produces by default.
     Canonical forms are only comparable with `==` if they were computed with the same options.
 
 !!! warning
 
-    Nauty reports the automorphism group in terms of `g`'s vertex numbering on input. With
-    `canonize=true` that numbering is replaced, so the returned orbits and generators are rewritten
-    to match the canonized `g` and do *not* refer to the graph that was passed in.
+    With `canonize=true`, the orbits and generators of the returned group refer to the vertex numbering of the canonized graph, and not to the numbering of `g` before the call.
 
-See also [`automorphism_group`](@ref) for the automorphism group on its own, and [`canonize!`](@ref)
-and [`canonical_permutation`](@ref) for other functions related to canonization.
+See also [`automorphism_group`](@ref), [`canonize!`](@ref) and [`canonical_permutation`](@ref).
 """
-function nauty end
-
 function nauty(g::AbstractNautyGraph; canonize=false, buffer=NautyBuffer(g), options...)
     # the two collecting options are read back out because the group is built here; their names are
     # part of `options`' type, so this stays as inferable as spelling them out would be
@@ -493,6 +490,31 @@ function nauty(g::AbstractNautyGraph; canonize=false, buffer=NautyBuffer(g), opt
     return canonperm, _automorphism_group(statistics, orbits, generators, exact_order)
 end
 
+"""
+    nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buffer=NautyBuffer(g))
+
+Compute a graph `g`'s canonical permutation and [`AutomorphismGroup`](@ref), using the given `options` to run nauty.
+
+The automorphism group always contains the vertex orbits and the group order as a `Float64`.
+The generators and the exact group order require additional work and are only computed if `options` were constructed with `generators=true` or `exact_order=true`.
+
+# Keyword arguments
+- `canonize`: if `true`, `g` is additionally canonized in-place.
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+
+!!! warning
+
+    Options such as `digraph_or_loops` and `ignorelabels` change the canonical form.
+    With `canonize=true`, the vertices of `g` are then permuted into the canonical order for these options, which differs from the order that [`canonize!`](@ref) produces by default.
+    Canonical forms are only comparable with `==` if they were computed with the same options.
+
+!!! warning
+
+    With `canonize=true`, the orbits and generators of the returned group refer to the vertex numbering of the canonized graph, and not to the numbering of `g` before the call.
+
+See also [`automorphism_group`](@ref), [`canonize!`](@ref) and [`canonical_permutation`](@ref).
+"""
 function nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buffer=NautyBuffer(g))
     generators = options.userautomproc != C_NULL
     canonperm, orbits, statistics = _nauty(g, options, canonize, buffer)
@@ -583,12 +605,15 @@ end
 """
     automorphism_group(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
-Return the [`AutomorphismGroup`](@ref) of `g`, containing the exact order, vertex orbits, and generators.
+Return the [`AutomorphismGroup`](@ref) of `g`, including its exact order, its vertex orbits and its generators.
 
-Use [`nauty`](@ref) instead to also get the canonical permutation, or to skip the parts of the
-computation you do not need. Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
+Use [`nauty`](@ref) to obtain the canonical permutation as well, or to skip the computation of the generators or of the exact order.
 
-Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
+# Keyword arguments
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with.
+  By default, the default options for `g` are used.
 """
 function automorphism_group(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
         options::Union{Nothing,NautyOptions}=nothing)
@@ -613,11 +638,13 @@ end
 
 Reorder `g`'s vertices into canonical order and return the permutation used.
 
-Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
-
-Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
-Canonical forms are only comparable if they were computed with the same options.
-With options that change the canonical form, `g` is not marked as canonical (see [`iscanon`](@ref)), so later calls run nauty again.
+# Keyword arguments
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with.
+  By default, the default options for `g` are used.
+  Canonical forms are only comparable if they were computed with the same options.
+  With options that change the canonical form, `g` is not marked as canonical (see [`iscanon`](@ref)), so later calls run nauty again.
 
 See also [`nauty`](@ref) and [`canonical_permutation`](@ref) for other tools related to canonization.
 """
@@ -634,14 +661,16 @@ end
 """
     canonical(g::AbstractNautyGraph; buffer=NautyBuffer(g), options=nothing)
 
-Return a canonized copy of `g` and the canonical permutation.
+Return a canonized copy of `g` and the canonical permutation, without modifying `g`.
 
-Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
+# Keyword arguments
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with.
+  By default, the default options for `g` are used.
+  Canonical forms are only comparable if they were computed with the same options.
 
-Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
-Canonical forms are only comparable if they were computed with the same options.
-
-See also [`canonize!`](@ref), which canonizes in place and returns only the permutation.
+See also [`canonize!`](@ref), which canonizes `g` in-place and returns only the permutation.
 """
 function canonical end
 
@@ -681,10 +710,12 @@ end
 
 Return the permutation `p` needed to canonize `g`, meaning that `g[p]` is canonical.
 
-Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
-
-Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
-Canonical forms are only comparable if they were computed with the same options.
+# Keyword arguments
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with.
+  By default, the default options for `g` are used.
+  Canonical forms are only comparable if they were computed with the same options.
 
 See also [`nauty`](@ref) and [`canonize!`](@ref) for other tools related to canonization.
 """
@@ -703,10 +734,12 @@ end
 
 Check whether two graphs `g` and `h` are isomorphic to each other by comparing their canonical forms.
 
-Pass two [`NautyBuffer`](@ref)s to reuse the working memory across calls.
-
-Pass [`NautyOptions`](@ref) as `options` to run nauty on both graphs with these options instead of the default options.
-In that case, `g` and `h` must have the same type.
+# Keyword arguments
+- `buffers`: the two [`NautyBuffer`](@ref)s that are used as working memory, one for each graph.
+  Pass two preallocated buffers to avoid allocations in repeated calls.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with for both graphs.
+  By default, the default options for each graph are used.
+  If `options` are passed, `g` and `h` must have the same type.
 """
 function is_isomorphic end
 
@@ -746,10 +779,12 @@ Equal ids imply isomorphism only up to hash collisions.
     `canonical_id` computes different results depending on whether the input is a dense `NautyGraph` or sparse `SpNautyGraph`, meaning that different graph
     types _cannot_ be compared using their canonical ids.
 
-Pass a [`NautyBuffer`](@ref) to reuse the working memory across calls.
-
-Pass [`NautyOptions`](@ref) as `options` to run nauty with these options instead of the default options.
-Canonical ids are only comparable if they were computed with the same options.
+# Keyword arguments
+- `buffer`: the [`NautyBuffer`](@ref) that is used as working memory.
+  Pass a preallocated buffer to avoid allocations in repeated calls.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with.
+  By default, the default options for `g` are used.
+  Canonical ids are only comparable if they were computed with the same options.
 """
 function canonical_id(::AbstractNautyGraph) end
 

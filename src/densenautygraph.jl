@@ -11,7 +11,9 @@ mutable struct DenseNautyGraph{D,W<:Unsigned} <: AbstractNautyGraph{Int}
     ne::Int
     iscanon::Bool
 end
-function DenseNautyGraph{D}(graphset::Graphset{W}; vertex_labels=nothing) where {D,W}
+# Build a graph around `graphset` itself, without copying or validating it. Only for graphsets that
+# nothing else holds on to. The constructors that take a `Graphset` copy and validate it instead.
+function _wrap_graphset(::Type{DenseNautyGraph{D}}, graphset::Graphset{W}; vertex_labels=nothing) where {D,W}
     if !isnothing(vertex_labels) && graphset.n != length(vertex_labels)
         throw(ArgumentError("The length of `graphset` is not compatible with length of `vertex_labels`. See the nauty user guide for how to correctly construct `graphset`."))
     end
@@ -24,6 +26,14 @@ function DenseNautyGraph{D}(graphset::Graphset{W}; vertex_labels=nothing) where 
         vertex_labels = copy(vertex_labels)
     end
     return DenseNautyGraph{D,W}(graphset, vertex_labels, ne, false)
+end
+
+function DenseNautyGraph{D,W}(graphset::Graphset{W}; vertex_labels=nothing) where {D,W<:Unsigned}
+    D || issymmetric(graphset) || throw(ArgumentError("Adjacency / distance matrices must be symmetric"))
+    return _wrap_graphset(DenseNautyGraph{D}, copy(graphset); vertex_labels)
+end
+function DenseNautyGraph{D}(graphset::Graphset{W}; vertex_labels=nothing) where {D,W<:Unsigned}
+    return DenseNautyGraph{D,W}(graphset; vertex_labels)
 end
 
 """
@@ -56,7 +66,7 @@ Vertex labels can optionally be specified.
 """
 function DenseNautyGraph{D,W}(n::Integer; vertex_labels=nothing) where {D,W<:Unsigned}
     graphset = Graphset{W}(n)
-    return DenseNautyGraph{D}(graphset; vertex_labels)
+    return _wrap_graphset(DenseNautyGraph{D}, graphset; vertex_labels)
 end
 DenseNautyGraph{D}(n::Integer; vertex_labels=nothing) where {D} = DenseNautyGraph{D,UInt}(n; vertex_labels)
 
@@ -84,7 +94,7 @@ function DenseNautyGraph{D,W}(A::AbstractMatrix; vertex_labels=nothing) where {D
     isequal(n, m) || throw(ArgumentError("Adjacency / distance matrices must be square"))
     D || issymmetric(A) || throw(ArgumentError("Adjacency / distance matrices must be symmetric"))
     graphset = Graphset{W}(A)
-    return DenseNautyGraph{D}(graphset; vertex_labels)
+    return _wrap_graphset(DenseNautyGraph{D}, graphset; vertex_labels)
 end
 DenseNautyGraph{D}(A::AbstractMatrix; vertex_labels=nothing) where {D} = DenseNautyGraph{D,UInt}(A; vertex_labels)
 
@@ -293,5 +303,5 @@ function Graphs.blockdiag(g::DenseNautyGraph{D1,W}, h::DenseNautyGraph{D2}) wher
     gset[1:ng, 1:ng] .= g.graphset
     gset[ng+1:end, ng+1:end] .= h.graphset
     D = D1 || D2
-    return DenseNautyGraph{D,W}(gset; vertex_labels=vcat(labels(g), labels(h)))
+    return _wrap_graphset(DenseNautyGraph{D}, gset; vertex_labels=vcat(labels(g), labels(h)))
 end

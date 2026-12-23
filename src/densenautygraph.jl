@@ -287,11 +287,12 @@ Graphs.add_vertex!(g::DenseNautyGraph; vertex_label::Integer=0) = Graphs.add_ver
 """
     rem_vertices!(g::DenseNautyGraph, inds; compactify=false)
 
-Remove the vertices `inds` from `g`, which must be given in increasing order.
-Return `false` if any of `inds` is not a vertex of `g`.
+Remove the vertices `inds` from `g`. `inds` must be sorted in increasing order and must not contain duplicates.
+Return `false` if any of `inds` is not a vertex of `g`, and `true` otherwise.
 
-The removed vertices leave the graphset holding more words per vertex than the survivors need.
-Pass `compactify=true` to give those words back; every later nauty call and hash reads them otherwise.
+# Keyword arguments
+- `compactify`: if `true`, release the memory that is no longer needed after the removal.
+  By default, this memory stays allocated, which can slow down later calls to nauty.
 """
 function Graphs.rem_vertices!(g::DenseNautyGraph, inds; compactify=false)
     all(i->has_vertex(g, i), inds) || return false
@@ -308,9 +309,9 @@ end
 """
     rem_vertex!(g::DenseNautyGraph, i::Integer; compactify=false)
 
-Remove vertex `i` from `g`. Return `false` if `i` is not a vertex of `g`.
+Remove vertex `i` from `g`. Return `false` if `i` is not a vertex of `g`, and `true` otherwise.
 
-See [`rem_vertices!`](@ref) for what `compactify` does.
+See [`rem_vertices!`](@ref) for a description of the keyword arguments.
 """
 Graphs.rem_vertex!(g::DenseNautyGraph, i::Integer; kwargs...) = rem_vertices!(g, (i,); kwargs...)
 

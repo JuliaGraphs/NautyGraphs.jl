@@ -592,22 +592,14 @@ Graphs.add_vertices!(g::SparseNautyGraph; vertex_labels=0) = Graphs.add_vertices
 """
     rem_vertices!(g::SparseNautyGraph, inds; compactify=false, buffer=Vector{Cint}(undef, nv(g)))
 
-Remove the vertices `inds` from `g`, which must be given in increasing order.
-Return `false` without modifying `g` if any of `inds` is not a vertex of `g`.
+Remove the vertices `inds` from `g`. `inds` must be sorted in increasing order and must not contain duplicates.
+Return `false` if any of `inds` is not a vertex of `g`, and `true` otherwise.
 
-Whatever the removal frees is left in the edgelist as free space, which later insertions reuse.
-Pass `compactify=true` to gather the surviving neighborlists into a fresh, compacted edgelist instead, which
-allocates a new list but lays the neighborlists out in vertex order.
-
-Renumbering the remaining vertices needs one scratch entry per vertex, which `buffer` supplies and
-which is grown to fit if it is too short. Hoist it out of a loop that shrinks a graph repeatedly:
-
-```julia
-buffer = Vector{Cint}(undef, nv(g))
-for inds in batches
-    rem_vertices!(g, inds; buffer)
-end
-```
+# Keyword arguments
+- `compactify`: if `true`, rebuild the edge list of `g` so that it contains no unused entries.
+  By default, the entries freed by the removal stay allocated and are reused when edges are added.
+- `buffer`: working memory with at least `nv(g)` entries, which is resized if it is too short.
+  Pass a preallocated vector to avoid an allocation in repeated calls.
 """
 function Graphs.rem_vertices!(g::SparseNautyGraph, inds; compactify=false, buffer=Vector{Cint}(undef, nv(g)))
     isempty(inds) && return true
@@ -687,9 +679,9 @@ end
 """
     rem_vertex!(g::SparseNautyGraph, i::Integer; compactify=false, buffer=Vector{Cint}(undef, nv(g)))
 
-Remove vertex `i` from `g`. Return `false` without modifying `g` if `i` is not a vertex of `g`.
+Remove vertex `i` from `g`. Return `false` if `i` is not a vertex of `g`, and `true` otherwise.
 
-See [`rem_vertices!`](@ref) for what `compactify` and `buffer` do.
+See [`rem_vertices!`](@ref) for a description of the keyword arguments.
 """
 Graphs.rem_vertex!(g::SparseNautyGraph, i::Integer; kwargs...) = rem_vertices!(g, i:i; kwargs...)
 

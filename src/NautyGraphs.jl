@@ -50,6 +50,7 @@ export
     AutomorphismGroup,
     automorphism_group,
     NautyBuffer,
+    NautyOptions,
     order,
     orbits,
     orbit_partition,

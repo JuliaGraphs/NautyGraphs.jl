@@ -11,8 +11,8 @@ mutable struct DenseNautyGraph{D,W<:Unsigned} <: AbstractNautyGraph{Int}
     ne::Int
     iscanon::Bool
 end
-# Build a graph around `graphset` itself, without copying or validating it. Only for graphsets that
-# nothing else holds on to. The constructors that take a `Graphset` copy and validate it instead.
+# Construct a graph that uses `graphset` directly, without copying or validating it. `graphset` must not be
+# used anywhere else. The constructors that take a `Graphset` copy and validate it.
 function _wrap_graphset(::Type{DenseNautyGraph{D}}, graphset::Graphset{W}; vertex_labels=nothing) where {D,W}
     if !isnothing(vertex_labels) && graphset.n != length(vertex_labels)
         throw(ArgumentError("The length of `graphset` is not compatible with length of `vertex_labels`. See the nauty user guide for how to correctly construct `graphset`."))

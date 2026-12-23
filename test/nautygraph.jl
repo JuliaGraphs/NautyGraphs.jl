@@ -393,7 +393,7 @@ end
             end
         end
 
-        ### the dense blocks are copied word by word, which has to survive every offset and word type
+        ### the blocks of dense graphs are copied word by word, for all offsets and word types
         for W in (UInt8, UInt16, UInt32, UInt64), ng in (0, 1, 7, 8, 9, 17, 63, 64, 65), nh in (0, 1, 8, 17, 65)
             Ag = rand(rng, Bool, ng, ng)
             Ag = Ag .| transpose(Ag)
@@ -410,7 +410,7 @@ end
             @test ne(bd) == ne(DenseNautyGraph{false,W}(Ag)) + ne(DenseNautyGraph{false,W}(Ah))
         end
 
-        # graphs of different word types fall back to an elementwise copy
+        # for graphs of different word types, the entries are copied one by one
         Ag = rand(rng, Bool, 20, 20)
         Ag = Ag .| transpose(Ag)
         Ah = rand(rng, Bool, 13, 13)
@@ -421,7 +421,7 @@ end
         reference[21:end, 21:end] = Ah
         @test collect(bd.graphset) == reference
 
-        ### compactifying a removal gives back the words the survivors no longer need
+        ### with `compactify=true`, a removal releases the words that the remaining vertices do not need
         for D in (false, true), (n0, keep) in ((80, 5), (200, 70), (300, 64)), compactify in (false, true)
             A = rand(rng, Bool, n0, n0)
             D || (A = A .| transpose(A))
@@ -437,7 +437,7 @@ end
                 @test g.graphset.m == widthbefore
             end
 
-            # either way the graph is indistinguishable from the same one built directly
+            # in both cases, the graph is equal to the same graph constructed directly
             reference = DenseNautyGraph{D}(A[1:keep, 1:keep])
             @test g == reference
             @test ne(g) == ne(reference)
@@ -445,7 +445,7 @@ end
             @test canonical_id(g) == canonical_id(reference)
         end
 
-        # a single removal takes the flag too
+        # `rem_vertex!` accepts the keyword as well
         A = rand(rng, Bool, 70, 70)
         g = NautyGraph(A .| transpose(A))
         @test rem_vertex!(g, 70; compactify=true)
@@ -470,18 +470,18 @@ end
     end
 
     @testset "edgelist layout" begin
-        # `_freeslot` promises that no slot before it is free; every operation has to keep that true
+        # no entry before `_freeslot` is free, and every operation has to preserve this
         function check_freeslot(g)
             @test all(g.e[k] != NautyGraphs.NONEIGHBOR for k in 1:min(g._freeslot - 1, length(g.e)))
             @test g.nde == count(!=(NautyGraphs.NONEIGHBOR), g.e)
             return
         end
 
-        ### the vertex offsets are sized for nauty, not inferred from a float literal
+        ### the vertex offsets have the integer type that nauty expects
         @test SpNautyGraph(5).v isa Vector{Csize_t}
         @test SpNautyDiGraph(5).v isa Vector{Csize_t}
 
-        ### every constructor lays the edgelist down exactly packed, with no slots to reclaim
+        ### every constructor creates an edge list without free entries
         for D in (false, true)
             source = D ? DiGraph(cycle_graph(6)) : cycle_graph(6)
             for g in (SparseNautyGraph{D}(source),
@@ -494,13 +494,13 @@ end
             end
         end
 
-        # a weighted matrix inserts on every nonzero, so the edgelist has to be sized the same way
+        # every nonzero entry of a weighted matrix is an edge, so the edge list is sized by the number of nonzeros
         g = SpNautyGraph([0 2 0; 2 0 3; 0 3 0])
         @test ne(g) == 2
         @test length(g.e) == g.nde == 4
         check_freeslot(g)
 
-        ### blockdiag must not renumber the free slots of the right-hand graph into real vertices
+        ### `blockdiag` keeps the free entries of the second graph free
         h = SpNautyGraph(3)
         add_edge!(h, 1, 2)
         add_edge!(h, 1, 3)
@@ -510,12 +510,12 @@ end
         @test collect(edges(bd)) == [Edge(1, 2), Edge(4, 5)]
         check_freeslot(bd)
 
-        # a vertex of the right-hand graph still has no list of its own, wherever its offset points
+        # a vertex of the second graph without neighbors has no neighborlist, whatever its offset is
         @test add_edge!(bd, 6, 6)
         @test collect(edges(bd)) == [Edge(1, 2), Edge(4, 5), Edge(6, 6)]
         check_freeslot(bd)
 
-        ### removing vertices gives the same graph whether or not the edgelist is compactified
+        ### the removal of vertices gives the same graph with and without `compactify`
         for D in (false, true), compactify in (false, true)
             source = D ? DiGraph(random_regular_graph(30, 4; rng)) : random_regular_graph(30, 4; rng)
             g = SparseNautyGraph{D}(source)
@@ -529,7 +529,7 @@ end
             @test length(g.v) == length(g.d) == length(labels(g)) == nv(g)
             check_freeslot(g)
 
-            # compactifying hands the freed slots back, the default leaves them for later insertions
+            # with `compactify`, the freed entries are released, and by default they are kept for later insertions
             if compactify
                 @test length(g.e) == g.nde
             else
@@ -537,20 +537,20 @@ end
             end
         end
 
-        # the default removal must not allocate a new edgelist
+        # by default, the removal does not allocate a new edge list
         g = SpNautyDiGraph(DiGraph(random_regular_graph(200, 4; rng)))
         edgelist = g.e
         rem_vertices!(g, [3, 40, 41, 150])
         @test g.e === edgelist
 
-        # a neighborlist started after the removal picks up one of the freed slots
+        # a neighborlist that is started after the removal uses one of the freed entries
         before = length(g.e)
         add_vertex!(g)
         @test add_edge!(g, nv(g), 1)
         @test length(g.e) == before
         check_freeslot(g)
 
-        # removing every vertex leaves an empty graph either way
+        # the removal of all vertices gives an empty graph in both cases
         for compactify in (false, true)
             g = SpNautyGraph(cycle_graph(5))
             @test rem_vertices!(g, 1:5; compactify)
@@ -560,7 +560,7 @@ end
             check_freeslot(g)
         end
 
-        ### a shared buffer has to give the same answer as a fresh one, however stale or short
+        ### a reused buffer gives the same result as a new one, whatever its contents and length are
         sharedbuffer = Cint[]
         for D in (false, true), compactify in (false, true)
             source = D ? DiGraph(random_regular_graph(24, 4; rng)) : random_regular_graph(24, 4; rng)
@@ -578,7 +578,7 @@ end
             check_freeslot(shared)
         end
 
-        # the buffer grows to fit and is reusable across graphs of different sizes
+        # the buffer is resized as needed and can be reused for graphs of different sizes
         buffer = Vector{Cint}(undef, 3)
         @test buffer isa Vector{Cint}
         @test length(buffer) == 3
@@ -590,7 +590,7 @@ end
             @test g == reference
         end
 
-        ### a single removal goes through the same paths
+        ### the removal of a single vertex behaves in the same way
         for D in (false, true), compactify in (false, true)
             source = D ? DiGraph(cycle_graph(7)) : cycle_graph(7)
             g = SparseNautyGraph{D}(source)
@@ -602,7 +602,7 @@ end
             @test rem_vertex!(g, 99; compactify) == false
         end
 
-        ### unsorted or repeated indices are rejected before anything is mutated
+        ### unsorted or repeated indices are rejected before the graph is modified
         for D in (false, true)
             g = SparseNautyGraph{D}(cycle_graph(6))
             before = (g.nv, g.nde, copy(g.e), copy(g.v), copy(g.d), copy(labels(g)))
@@ -619,7 +619,7 @@ end
             end
         end
 
-        ### `ne` reads a maintained self-loop count, so it has to survive every way a loop appears
+        ### `ne` uses the stored number of self-loops, which has to be correct however a loop is created
         loopcount(g) = count(v -> has_edge(g, v, v), vertices(g))
         for D in (false, true)
             edgelist = [Edge(1, 1), Edge(1, 2), Edge(2, 2), Edge(2, 3), Edge(1, 1)]
@@ -633,7 +633,7 @@ end
                 @test ne(g) == length(collect(edges(g)))
             end
 
-            # and through every operation that can add or drop one
+            # the number also stays correct in every operation that adds or removes a loop
             g = SparseNautyGraph{D}(4)
             @test add_edge!(g, 2, 2) && add_edge!(g, 1, 2) && add_edge!(g, 3, 3)
             @test g._nloops == loopcount(g) == 2
@@ -652,32 +652,32 @@ end
                 @test ne(h) == length(collect(edges(h)))
             end
 
-            # canonizing permutes the vertices but cannot change how many loops there are
+            # canonization permutes the vertices and does not change the number of loops
             k = copy(g)
             canonize!(k)
             @test k._nloops == loopcount(k) == 1
             @test ne(k) == ne(g)
         end
 
-        ### in-degree has no reverse index, so it must agree with the forward scan it replaces
+        ### the in-degree is computed in one pass over the edge list and agrees with a count by `has_edge`
         for n in (1, 6, 40)
             source = DiGraph(n)
             for _ in 1:(3n)
                 add_edge!(source, rand(rng, 1:n), rand(rng, 1:n))
             end
             g = SpNautyDiGraph(source)
-            n > 2 && rem_edge!(g, first(collect(edges(g))))   # leave free slots in the edgelist
+            n > 2 && rem_edge!(g, first(collect(edges(g))))   # creates free entries in the edge list
             for v in vertices(g)
                 @test indegree(g, v) == sum(has_edge(g, i, v) for i in vertices(g))
                 @test indegree(g, v) == length(collect(inneighbors(g, v)))
             end
         end
 
-        ### neighborlists are kept sorted, so that reading a graph never reorders it
+        ### neighborlists are kept sorted, so that reading a graph does not modify it
         issortedgraph(g) = all(issorted(collect(outneighbors(g, v))) for v in vertices(g))
         for D in (false, true)
-            # arrivals out of order, removals from the middle, and nauty's own layout all have to
-            # leave the lists sorted
+            # edges that are added out of order, edges that are removed from the middle of a list, and the layout that
+            # nauty writes all have to result in sorted lists
             g = SparseNautyGraph{D}(6)
             dense = DenseNautyGraph{D}(6)
             for (s, d) in ((1, 5), (1, 2), (1, 4), (3, 6), (3, 1), (2, 2))
@@ -685,7 +685,7 @@ end
                 add_edge!(dense, s, d)
             end
             @test issortedgraph(g)
-            # the comparison with a dense graph walks both neighborlists in step
+            # the comparison with a dense graph requires sorted neighborlists
             @test edges(g) == edges(dense)
             @test edges(dense) == edges(g)
             @test rem_edge!(g, 1, 4)
@@ -700,7 +700,7 @@ end
             end
         end
 
-        # so reading a graph must leave it byte for byte as it was
+        # reading a graph leaves all of its fields unchanged
         for D in (false, true), canon in (false, true)
             source = D ? DiGraph(random_regular_graph(20, 4; rng)) : random_regular_graph(20, 4; rng)
             g = SparseNautyGraph{D}(source)
@@ -719,7 +719,7 @@ end
             @test (copy(g.e), copy(g.v), copy(g.d), g.nde, g._freeslot, g._nloops, iscanon(g)) == before
         end
 
-        # which is what makes it safe for several tasks to read one graph at once
+        # several tasks can therefore read the same graph at the same time
         shared = SpNautyGraph(random_regular_graph(120, 6; rng))
         expected = hash(shared)
         expectedid = canonical_id(shared)
@@ -739,7 +739,7 @@ end
         @test canonical_id(shared) == expectedid
         @test (shared.e, shared.v, shared.d) == snapshot
 
-        ### the layout stays consistent under repeated modification, and keeps matching a SimpleGraph
+        ### the layout stays consistent under repeated modifications, and the graph agrees with a `SimpleGraph`
         for D in (false, true)
             g = SparseNautyGraph{D}(6)
             reference = D ? DiGraph(6) : Graph(6)

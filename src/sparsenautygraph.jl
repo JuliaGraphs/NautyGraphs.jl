@@ -13,8 +13,8 @@ mutable struct SparseNautyGraph{D} <: AbstractNautyGraph{Int}
     e::Vector{Cint}      # edgelist (zero-based)
     _labels::Vector{Int} # vertex labels
     iscanon::Bool
-    _freeslot::Int       # no slot of `e` before this one is free; see `_add_directed_edge!`
-    _nloops::Int         # self-loops, which `ne` needs and which cost a pass over `e` to count
+    _freeslot::Int       # lower bound for the index of the first free entry of `e`
+    _nloops::Int         # number of self-loops, stored so that `ne` does not have to count them
 end
 
 """
@@ -88,7 +88,7 @@ function SparseNautyGraph{D}(A::AbstractMatrix; vertex_labels=nothing) where {D}
     isequal(n, m) || throw(ArgumentError("Adjacency / distance matrices must be square"))
     D || issymmetric(A) || throw(ArgumentError("Adjacency / distance matrices must be symmetric"))
 
-    # every nonzero entry becomes one directed edge, so this is exactly the number of slots needed
+    # every nonzero entry is stored as one directed edge, so this is the exact number of entries
     g = SparseNautyGraph{D}(n; vertex_labels, ne=count(!iszero, A))
     for i in axes(A, 1), j in axes(A, 2)
         A[i, j] != 0 && _add_directed_edge!(g, i, j)
@@ -114,11 +114,10 @@ function SparseNautyGraph{D}(edge_list::Vector{<:AbstractEdge}; vertex_labels=no
     return _fill_from_edges!(g, edge_list)
 end
 
-# Lay out the neighborlists of an edgeless `g` in a single pass. Adding the edges one at a time
-# instead makes each edge that lands in an already-occupied slot shift the whole edgelist, which is
-# what an unsorted edge list does to every reverse edge of an undirected graph.
+# Fill the neighborlists of an edgeless graph `g` in a single pass. Adding the edges one by one is slower,
+# because an edge that is inserted at an occupied position shifts all later entries of the edge list.
 function _fill_from_edges!(g::SparseNautyGraph{D}, edge_list) where {D}
-    # sorting puts each vertex's neighbors next to each other, and duplicate edges next to each other
+    # after sorting, the neighbors of each vertex are contiguous and duplicate edges are adjacent
     stored = Vector{Tuple{Int,Int}}(undef, 0)
     sizehint!(stored, D ? length(edge_list) : 2 * length(edge_list))
     for edge in edge_list
@@ -149,8 +148,8 @@ function _fill_from_edges!(g::SparseNautyGraph{D}, edge_list) where {D}
 end
 
 function SparseNautyGraph{D}(g::AbstractGraph; vertex_labels=nothing) where {D}
-    # only a directed graph copied into a directed one stores each edge once; every other combination
-    # walks `all_neighbors` and needs up to two slots per edge, which `trim_edgelist!` trims back
+    # A directed graph that is copied into a directed graph stores every edge once. In all other cases, up to two
+    # entries per edge are needed, and `trim_edgelist!` removes the unused ones.
     nedges = is_directed(g) && D ? ne(g) : 2ne(g)
 
     ng = if g isa AbstractNautyGraph
@@ -245,13 +244,13 @@ end
 end
 
 function _unsafe_copyfromsparsegraphrep!(g::SparseNautyGraph, srep::SparseGraphRep)
-    # nauty only grows these arrays, so in a reused buffer they are longer than the graph they hold,
-    # and everything past `nv` and `nde` is left over from an earlier run
+    # nauty never shrinks these arrays, so in a reused buffer they can be longer than the graph. The entries
+    # behind `nv` and `nde` belong to an earlier run and are not copied.
     copy!(g.e, unsafe_wrap(Array, srep.e, srep.nde))
     copy!(g.v, unsafe_wrap(Array, srep.v, srep.nv))
     copy!(g.d, unsafe_wrap(Array, srep.d, srep.nv))
-    # nauty packs the neighborlists without gaps but in its own order, so there is no free slot and
-    # the lists have to be put back in order here rather than on the next read
+    # nauty stores the neighborlists without gaps, but not in sorted order. There is no free entry, and the
+    # lists are sorted here.
     g._freeslot = length(g.e) + 1
     sortlists!(g)
     return
@@ -313,22 +312,21 @@ end
     return unsafe_wrap(Array, g.e + offset * sizeof(Cint), degree)
 end
 
-# Where vertex `v`'s neighbours sit in the edge list, as a zero-based offset and a length (degree).
+# Return the position of the neighbors of vertex `v` in the edge list as a zero-based offset and a length.
 @inline _adjacencybounds(g::SparseGraphRep, v::Integer) = (unsafe_load(g.v, v), unsafe_load(g.d, v))
 @inline _adjacencybounds(g::SparseNautyGraph, v::Integer) = (g.v[v], g.d[v])
 
-# The whole edge list as one array.
+# Return the edge list as an array.
 @inline _edgelist(g::SparseNautyGraph) = g.e
 @inline function _edgelist(g::SparseGraphRep)
-    # nauty leaves the pointer null for a graph with no edges, which must not be wrapped
+    # for a graph without edges, the pointer is null and must not be wrapped
     return iszero(g.nde) ? Cint[] : unsafe_wrap(Array, g.e, g.nde)
 end
 
 @inline _adjacencyview(edgelist, offset, degree) = @view edgelist[(offset + 1):(offset + degree)]
 
-# Iterate the adjacency of every vertex of `g` in order, as zero-based views into its edge list.
-# Unlike calling `_fadj_0based` per vertex, this wraps nauty's edge array only once, which matters
-# for callers that walk the whole graph.
+# Return an iterator over the neighbors of every vertex of `g`, as zero-based views into the edge list. In
+# contrast to a call of `_fadj_0based` per vertex, nauty's edge array is wrapped only once.
 @inline function _fadjs_0based(g)
     edgelist = _edgelist(g)
     return (_adjacencyview(edgelist, _adjacencybounds(g, v)...) for v in Base.OneTo(Int(g.nv)))
@@ -340,9 +338,8 @@ end
 @inline function Graphs.indegree(g::SparseNautyGraph, v::Integer)
     # following the Graph.jl implementation, there is no boundscheck here
     is_directed(g) || return outdegree(g, v)
-    # Every entry of the edgelist that names `v` is an edge into `v`, and free slots hold
-    # `NONEIGHBOR`, so they never match. Reaching in-edges needs a sweep either way, but this one is
-    # a single flat pass rather than a `has_edge` scan per vertex.
+    # Every entry of the edge list that is equal to `v` is an edge into `v`. Free entries hold `NONEIGHBOR` and
+    # are never equal to a vertex. This takes one pass over the edge list instead of a `has_edge` call per vertex.
     return count(==(one2zero(Cint(v))), g.e)
 end
 @inline function Graphs.inneighbors(g::SparseNautyGraph, v::Integer)
@@ -373,7 +370,7 @@ function Base.iterate(eit::SimpleEdgeIter{<:SparseNautyGraph}, state)
 
     w = zero2one(g.e[g.v[i] + nidx])
 
-    # `w` came out of `i`'s own neighborlist, so an undirected graph has already emitted `(w, i)`
+    # `w` is a neighbor of `i`, so for an undirected graph with `w < i` the edge was already returned as `(w, i)`
     if !is_directed(g) && w < i
         return Base.iterate(eit, (i, nidx + 1))
     else
@@ -486,12 +483,11 @@ function _add_directed_edge!(g::SparseNautyGraph, i::Integer, j::Integer)
     idx = Int(zero2one(g.v[i] + g.d[i]))
     isfree = idx in eachindex(g.e) && g.e[idx] == NONEIGHBOR
 
-    # A vertex without neighbors has no list to extend, so it needs a free spot to start one. Until
-    # then `g.v[i]` may point anywhere (`blockdiag` leaves it offset), so the degree rather than the
-    # position is what decides.
+    # A vertex without neighbors has no neighborlist, so a free entry is needed to start one. In this case,
+    # `g.v[i]` can have any value (for example after `blockdiag`), so the decision is based on the degree.
     if iszero(g.d[i]) && !isfree
-        # `_freeslot` is a lower bound on the position of the first free spot, which keeps building a
-        # graph edge by edge linear rather than rescanning the whole edgelist for every new vertex
+        # `_freeslot` is a lower bound for the position of the first free entry. It avoids a search through the
+        # whole edge list for every new vertex when a graph is constructed edge by edge.
         freeidx = findnext(==(NONEIGHBOR), g.e, min(g._freeslot, length(g.e) + 1))
         # If there is no free spot, we will append at the end
         idx = isnothing(freeidx) ? length(g.e) + 1 : freeidx
@@ -519,10 +515,9 @@ function _add_directed_edge!(g::SparseNautyGraph, i::Integer, j::Integer)
     return true
 end
 
-# Move the entry just added to `i`'s neighborlist down into place. Keeping the lists sorted is what
-# lets reading a graph leave it alone; the alternative is sorting them on the way out, which turns
-# `hash` and `==` into mutations and makes them unsafe to call on a graph two tasks share. The entry
-# is already in place whenever the neighbors arrive in order, which is what the constructors do.
+# Move the entry that was just added to the neighborlist of `i` to its sorted position. The lists are kept
+# sorted so that reading a graph does not have to sort them, which would modify the graph and make concurrent
+# reads unsafe. If the neighbors are added in increasing order, as the constructors do, no entry is moved.
 @inline function _siftlast!(g::SparseNautyGraph, i::Integer)
     firstpos = Int(zero2one(g.v[i]))
     pos = firstpos + Int(g.d[i]) - 1
@@ -536,7 +531,7 @@ end
 end
 function Graphs.rem_edge!(g::SparseNautyGraph, e::Edge)
     has_vertex(g, e.src) && has_vertex(g, e.dst) || return false
-    # the removal looks the edge up anyway, so its result doubles as the `has_edge` check
+    # the removal searches for the edge itself, so no separate `has_edge` call is needed
     _rem_directed_edge!(g, e.src, e.dst) || return false
     if !is_directed(g) && e.src != e.dst
         _rem_directed_edge!(g, e.dst, e.src)
@@ -554,7 +549,7 @@ function _rem_directed_edge!(g::SparseNautyGraph, i::Integer, j::Integer)
     end
     (pos <= vlast && g.e[pos] == target) || return false
 
-    # Closing the gap keeps the list sorted, where swapping the last entry into it would not.
+    # The later entries are moved forward by one, which keeps the list sorted.
     while pos < vlast
         g.e[pos] = g.e[pos + 1]
         pos += 1
@@ -603,11 +598,11 @@ Return `false` if any of `inds` is not a vertex of `g`, and `true` otherwise.
 function Graphs.rem_vertices!(g::SparseNautyGraph, inds; compactify=false, buffer=Vector{Cint}(undef, nv(g)))
     isempty(inds) && return true
     all(i->has_vertex(g, i), inds) || return false
-    # checked before anything is mutated, so that bad indices cannot leave a half-deleted graph
+    # the indices are checked before the graph is modified, so that an error leaves it unchanged
     issorted(inds, lt=<=) || throw(ArgumentError("indices must be unique and sorted"))
 
-    # `remap[v]` is the new index of old vertex `v`, or zero if `v` is being removed. Walking `inds`
-    # alongside the vertices writes every entry, so a reused buffer needs no clearing first.
+    # `remap[v]` is the new index of old vertex `v`, or zero if `v` is removed. The loop writes every entry, so a
+    # reused buffer does not have to be cleared.
     remap = buffer
     length(remap) < g.nv && resize!(remap, g.nv)
     nkept = 0
@@ -622,9 +617,9 @@ function Graphs.rem_vertices!(g::SparseNautyGraph, inds; compactify=false, buffe
         end
     end
 
-    # Both modes keep the same neighbors in the same order and differ only in where they put them:
-    # compactifying appends each surviving list to a fresh edgelist, while the default writes each list
-    # back over itself. Either way the write position never overtakes the read position.
+    # Both modes keep the same neighbors in the same order. With `compactify`, the remaining lists are appended
+    # to a new edge list, and otherwise each list is written back to its own position. In both cases, the write
+    # position never passes the read position.
     edgelist = compactify ? Vector{Cint}(undef, g.nde) : g.e
     written = 0
     loops = 0
@@ -649,7 +644,7 @@ function Graphs.rem_vertices!(g::SparseNautyGraph, inds; compactify=false, buffe
         end
 
         if !compactify && olddegree > degree
-            # a removed vertex frees its whole list, a surviving one whatever it no longer needs
+            # a removed vertex frees its whole list, and a remaining vertex frees the entries of its removed neighbors
             for pos in (offset + degree + 1):(offset + olddegree)
                 g.e[pos] = NONEIGHBOR
             end
@@ -687,7 +682,7 @@ function Graphs.blockdiag(g::SparseNautyGraph{D1}, h::SparseNautyGraph{D2}) wher
     nde = g.nde + h.nde
     v = [g.v; h.v .+ length(g.e)]
     d = [g.d; h.d]
-    # `h`'s free slots have to stay free: shifting `NONEIGHBOR` would turn them into real vertices
+    # the free entries of `h` have to stay free, so `NONEIGHBOR` is not shifted by the number of vertices of `g`
     e = Vector{Cint}(undef, length(g.e) + length(h.e))
     copyto!(e, g.e)
     for (k, neighbor) in enumerate(h.e)
@@ -697,6 +692,6 @@ function Graphs.blockdiag(g::SparseNautyGraph{D1}, h::SparseNautyGraph{D2}) wher
     iscanon = false
 
     D = D1 || D2
-    # `g.e` is copied over unchanged, so its free slots are still the first ones in the result
+    # `g.e` is copied without changes, so the first free entry of the result is the first free entry of `g`
     return SparseNautyGraph{D}(nv, nde, v, d, e, labels, iscanon, g._freeslot, g._nloops + h._nloops)
 end

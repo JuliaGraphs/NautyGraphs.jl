@@ -68,11 +68,11 @@ end
     @test gs5 == gs6
     @test hash(gs5) == hash(gs6)
 
-    # graphsets of differing order must not compare equal, even when one is a prefix of the other
+    # graphsets of different order are not equal, also if the words of one are a prefix of the words of the other
     @test Graphset{UInt64}(5, 1) != Graphset{UInt64}(10, 1)
     @test Graphset{UInt64}(64, 1) != Graphset{UInt64}(128, 2)
 
-    ### padding is spread in place, so it has to leave every row's content where it belongs
+    ### padding is added in-place, and the contents of all rows are preserved
     for W in (UInt8, UInt64), n in [0, 1, 5, 8, 9, 64, 65, 130]
         A = rand(rng, Bool, n, n)
         gs = Graphset{W}(A)
@@ -85,14 +85,14 @@ end
         @test gs == Graphset{W}(A)
     end
 
-    # a non-positive increment is a no-op rather than a corruption
+    # a non-positive increment leaves the graphset unchanged
     gs = Graphset{UInt64}(rand(rng, Bool, 20, 20))
     reference = collect(gs)
     increase_padding!(gs, 0)
     @test collect(gs) == reference
     @test length(gs.words) == gs.n * gs.m
 
-    ### padding can be given back again, leaving every row's content where it belongs
+    ### padding is removed in-place, and the contents of all rows are preserved
     for W in (UInt8, UInt16, UInt32, UInt64), n in [0, 1, 5, 8, 9, 64, 65, 130]
         A = rand(rng, Bool, n, n)
         mmin = cld(n, NautyGraphs.wordsize(W))
@@ -110,14 +110,14 @@ end
         @test collect(gs) == reference
         @test gs == Graphset{W}(A)
 
-        # widening and narrowing again has to come back to where it started
+        # adding padding and removing it again restores the original graphset
         increase_padding!(gs, 4)
         NautyGraphs.minimize_padding!(gs)
         @test gs.m == mmin
         @test collect(gs) == reference
     end
 
-    # a graphset that is already minimal is left alone, and dropping more is refused
+    # a graphset without padding is left unchanged, and removing more words than the padding is rejected
     gs = Graphset{UInt64}(rand(rng, Bool, 70, 70))
     reference = collect(gs)
     @test gs.m == 2
@@ -128,7 +128,7 @@ end
     @test collect(gs) == reference
     @test NautyGraphs.decrease_padding!(gs, 0) === gs
 
-    ### unsorted or repeated indices are rejected before anything is mutated
+    ### unsorted or repeated indices are rejected before the graphset is modified
     gs = Graphset{UInt64}(rand(rng, Bool, 6, 6))
     reference = copy(gs.words)
     for inds in ([3, 1], [2, 2], [1, 3, 2])
@@ -137,7 +137,7 @@ end
         @test gs.words == reference
     end
 
-    ### removing several vertices at once moves whole runs of columns, not one column at a time
+    ### several vertices are removed at once by moving runs of columns
     for W in (UInt8, UInt16, UInt32, UInt64), n in [1, 5, 8, 9, 16, 17, 63, 64, 65, 100]
         A = rand(rng, Bool, n, n)
         for extra_m in (0, 2)
@@ -148,12 +148,12 @@ end
 
             @test gs.n == length(keep)
             @test collect(gs) == A[keep, keep]
-            # the vacated columns have to read as zero, or the padding reaches nauty and the hash
+            # the columns that are no longer used have to be zero, because nauty and the hash function read them
             @test gs == Graphset{W}(A[keep, keep], gs.m)
         end
     end
 
-    ### rows that fit in one word are packed by a separate path, whatever the removal pattern
+    ### rows that fit in one word are packed by a separate method, for all removal patterns
     function test_singleword_removal(W, A, inds, m)
         n = size(A, 1)
         keep = setdiff(1:n, inds)
@@ -162,7 +162,7 @@ end
 
         @test gs.n == length(keep)
         @test collect(gs) == A[keep, keep]
-        # word for word, so that neither the vacated columns nor the padding words hold anything
+        # the words are compared directly, so that unused columns and padding words are checked to be zero
         @test gs.words == Graphset{W}(A[keep, keep], m).words
         return
     end
@@ -177,13 +177,13 @@ end
             end
         end
     end
-    # every way of removing vertices from a graphset on 8 vertices
+    # all removal patterns for a graphset with 8 vertices
     A = rand(rng, Bool, 8, 8)
     for W in (UInt8, UInt64), pattern in 0x00:0xff
         test_singleword_removal(W, A, findall(k -> isodd(pattern >> (k - 1)), 1:8), 1)
     end
 
-    # a bulk removal has to agree with the same removals done one at a time
+    # the removal of several vertices at once agrees with the removal of the same vertices one by one
     for W in (UInt8, UInt64), n in (10, 70, 130)
         A = rand(rng, Bool, n, n)
         inds = sort(randperm(rng, n)[1:rand(rng, 1:(n ÷ 2))])
@@ -203,10 +203,10 @@ end
             mmin = cld(n, NautyGraphs.wordsize(W))
             gs = Graphset{W}(A, mmin)
 
-            # without excess padding the words are handed back as they are, without copying
+            # without padding words, `gset.words` itself is returned
             @test _maybe_copy_active_words(gs) === gs.words
 
-            # with excess padding the padding words are dropped, leaving the same content
+            # with padding words, the result has the same content without the padding
             padded = Graphset{W}(A, 3 * mmin)
             @test padded == gs
             words = _maybe_copy_active_words(padded)
@@ -214,12 +214,12 @@ end
             @test words == gs.words
             n > 0 && @test words !== padded.words
 
-            # same words, in the same order, as the lazy iterator
+            # the words and their order agree with `active_words`
             @test words == collect(active_words(padded))
             @test _maybe_copy_active_words(gs) == collect(active_words(gs))
         end
 
-        # padding left behind by vertex removal is dropped too
+        # the padding that remains after a vertex removal is removed as well
         gs = Graphset{UInt64}(rand(rng, Bool, 80, 80))
         for _ in 1:70
             NautyGraphs._rem_vertex!(gs, 1)

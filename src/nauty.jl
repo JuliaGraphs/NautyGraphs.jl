@@ -2,8 +2,7 @@ libnauty(::Type{UInt16}) = nauty_jll.libnautyTS
 libnauty(::Type{UInt32}) = nauty_jll.libnautyTW
 libnauty(::Type{UInt64}) = nauty_jll.libnautyTL
 
-# `@cfunction` pointers go stale when they are serialized into a precompiled image, so these have
-# to be created by `__init__` rather than at load time.
+# `@cfunction` pointers are not valid after precompilation, so they are created in `__init__`.
 const _GENERATOR_CALLBACK = Ref(C_NULL)
 const _LEVEL_CALLBACK = Ref(C_NULL)
 
@@ -76,8 +75,8 @@ end
             generators, exact_order))
 end
 
-# Fill in the fields that this package does not expose. `dispatch_pointer` selects the dense or
-# sparse version of nauty, and has to match the graph the options are used with.
+# Construct options with default values for all fields that the keyword constructor does not set.
+# `dispatch_pointer` selects the dense or the sparse version of nauty and has to match the type of the graph.
 @inline function _options(dispatch_pointer::Ptr{Cvoid}, digraph_or_loops, ignorelabels, generators, exact_order)
     return NautyOptions(1, digraph_or_loops, false, false, ignorelabels, false, 78,
             C_NULL, C_NULL,
@@ -192,15 +191,14 @@ function NautyBuffer(g::DenseNautyGraph{D,W}) where {D,W}
 end
 function NautyBuffer(g::SparseNautyGraph)
     n = nv(g)
-    # nauty owns the arrays behind a `SparseGraphRep` and grows them as it needs to, so the buffer
-    # holds on to them and only hands them back once it is collected
+    # nauty allocates and resizes the arrays of a `SparseGraphRep`, so they are freed in a finalizer
     buffer = NautyBuffer(Vector{Cint}(undef, n), Vector{Cint}(undef, n), Vector{Cint}(undef, n),
             SparseGraphRep(), NautyStatistics())
     return finalizer(buffer -> _free_sparsegraphrep(buffer.canong), buffer)
 end
 
-# Size the buffer for `g` and fill in the colouring nauty starts from. `orbits`, `canong` and the
-# statistics are written in full by every run, so they are left dirty rather than cleared.
+# Resize the buffer for `g` and initialize `lab` and `ptn` from the vertex labels. nauty overwrites `orbits`,
+# `canong` and the statistics completely in every run, so they are not cleared.
 function _prepare!(buffer::NautyBuffer, g::AbstractNautyGraph)
     n = nv(g)
     resize!(buffer.lab, n)
@@ -214,14 +212,14 @@ end
 function _resize_canong!(canong::Graphset, g::DenseNautyGraph)
     canong.n = g.graphset.n
     canong.m = g.graphset.m
-    # exactly `n * m`, because `_copycanon!` and the hashing read the array as a whole
+    # the length has to be exactly `n * m`, because `_copycanon!` and the hash functions read the whole array
     resize!(canong.words, canong.n * canong.m)
     return canong
 end
-_resize_canong!(canong::SparseGraphRep, ::SparseNautyGraph) = canong # nauty sizes this itself
+_resize_canong!(canong::SparseGraphRep, ::SparseNautyGraph) = canong # resized by nauty
 
-# Run nauty on `g`, leaving the canonical graph in `buffer.canong` and the canonical permutation in
-# `buffer.lab`. Both are only valid until `buffer` is used again.
+# Run nauty on `g`. Afterwards, `buffer.canong` holds the canonical graph and `buffer.lab` the canonical
+# permutation. Both are overwritten when `buffer` is used again.
 function _fillcanon!(buffer::NautyBuffer, g::AbstractNautyGraph, options::NautyOptions=NautyOptions(g))
     _checkoptions(g, options)
     _prepare!(buffer, g)
@@ -231,19 +229,18 @@ function _fillcanon!(buffer::NautyBuffer, g::AbstractNautyGraph, options::NautyO
     _ccall_nauty(g, buffer.lab, buffer.ptn, buffer.orbits, options, buffer.statistics, buffer.canong)
     collecting && _check_automorphism_buffer()
 
-    # nauty counts vertices from zero; convert to one-based indexing
+    # convert nauty's zero-based vertex numbers to one-based numbers
     buffer.lab .+= 1
     buffer.orbits .+= 1
     return buffer
 end
 
 const _NO_ERROR = Cint(0)
-# Allocating the generator and growing the buffers are the only operations in the callbacks that
-# can fail, so running out of memory is the only error they can report.
+# The callbacks can only fail if an allocation fails, so this is the only error code.
 const _OUT_OF_MEMORY = Cint(1)
 
-# Task-local sink for nauty's callbacks. A callback must not throw, because that would unwind
-# through nauty's C frames, so it records an error code that is checked once the run is over.
+# Task-local storage for the results of nauty's callbacks. A callback must not throw, because the exception
+# would pass through nauty's C frames. It records an error code instead, which is checked after the run.
 mutable struct AutomorphismBuffer
     generators::Vector{Vector{Int}}
     levelindices::Vector{Cint}
@@ -257,12 +254,12 @@ const _AUTOMORPHISM_BUFFER_KEY = :nautygraphs_automorphism_buffer
     return get!(AutomorphismBuffer, task_local_storage(), _AUTOMORPHISM_BUFFER_KEY)::AutomorphismBuffer
 end
 
-# nauty calls this once per generator of the automorphism group. `perm` points at `n` zero-based
-# images and is only valid for the duration of the call.
+# Called by nauty once for every generator of the automorphism group. `perm` points to the `n` zero-based
+# images of the vertices and is only valid during the call.
 function _record_generator(::Cint, perm::Ptr{Cint}, ::Ptr{Cint}, ::Cint, ::Cint, n::Cint)
     buffer = automorphism_buffer()
     try
-        # widening to `Int` and shifting off nauty's zero-based images happen in the same pass
+        # convert to `Int` and to one-based vertex numbers
         generator = Vector{Int}(undef, n)
         for i in Base.OneTo(Int(n))
             generator[i] = unsafe_load(perm, i) + 1
@@ -274,8 +271,8 @@ function _record_generator(::Cint, perm::Ptr{Cint}, ::Ptr{Cint}, ::Cint, ::Cint,
     return
 end
 
-# nauty calls this once per level of its search tree. `index` is the index of that level's point
-# stabilizer in the group above it, so the indices multiply to the exact order of the group.
+# Called by nauty once for every level of the search tree. `index` is the index of the point stabilizer of this
+# level in the stabilizer of the previous level, so the product of all indices is the order of the group.
 function _record_level(::Ptr{Cint}, ::Ptr{Cint}, ::Cint, ::Ptr{Cint}, ::Ptr{Cvoid}, ::Cint,
         index::Cint, ::Cint, ::Cint, ::Cint, ::Cint)
     buffer = automorphism_buffer()
@@ -293,8 +290,8 @@ end
 
 function _reset_automorphism_buffer!()
     buffer = automorphism_buffer()
-    # the previous run's generators were handed to the caller, so emptying them would mutate an
-    # object that is still in use; the level indices never escape and can keep their capacity
+    # The generators of the previous run were returned to the caller, so a new vector is allocated for them.
+    # The level indices are never returned, so their vector is reused.
     buffer.generators = Vector{Int}[]
     empty!(buffer.levelindices)
     buffer.errorcode = _NO_ERROR
@@ -376,10 +373,10 @@ function orbit_partition(autg::AutomorphismGroup)
     return partition
 end
 
-# every orbit is labeled by its smallest vertex, so exactly one vertex per orbit labels itself
+# every orbit is labeled by its smallest vertex, so it contains exactly one vertex `v` with `orbits[v] == v`
 _countorbits(orbits) = count(v -> orbits[v] == v, eachindex(orbits))
 
-# An exact order can run to hundreds of digits; truncate
+# An exact order can have hundreds of digits, so it is abbreviated if the output is limited.
 function _printorder(io::IO, order)
     text = string(order)
     if get(io, :limit, false) && length(text) > 24
@@ -410,11 +407,10 @@ function Base.show(io::IO, ::MIME"text/plain", autg::AutomorphismGroup)
     return
 end
 
-# Rewrite the automorphism group in the vertex numbering that canonizing gives the graph. This
-# runs on nauty's own arrays rather than on an `AutomorphismGroup`, whose type is only pinned down
-# once the flags are known.
+# Convert the orbits and generators to the vertex numbering of the canonized graph. This function operates on
+# the arrays that nauty returns, because the type of the `AutomorphismGroup` depends on the requested parts.
 @inline function _recanonize!(orbits, canonperm, generators::Bool)
-    # `canonperm` maps a canonical vertex to the vertex it came from, `inverse` maps back
+    # `canonperm[k]` is the original number of canonical vertex `k`, and `inverse` is the inverse permutation
     inverse = invperm(canonperm)
     scratch = similar(orbits)
     generators && _renumber_generators!(automorphism_buffer().generators, canonperm, inverse, scratch)
@@ -422,7 +418,7 @@ end
     return
 end
 
-# an automorphism `a` becomes `k -> inverse[a[canonperm[k]]]`
+# in the new numbering, an automorphism `a` becomes `k -> inverse[a[canonperm[k]]]`
 function _renumber_generators!(gens, canonperm, inverse, scratch)
     for generator in gens
         copyto!(scratch, generator)
@@ -438,8 +434,8 @@ function _renumber_orbits!(orbits, canonperm, inverse, scratch)
     for k in eachindex(orbits)
         orbits[k] = inverse[scratch[canonperm[k]]]
     end
-    # the old label is the smallest vertex of its orbit in the old numbering, which need not be the
-    # smallest in the new one, so it only identifies the orbit here and has to be minimized again
+    # An old label is the smallest vertex of its orbit in the old numbering, which is not necessarily the smallest
+    # one in the new numbering. It only identifies the orbit, and the smallest new vertex is determined again.
     fill!(scratch, zero(eltype(scratch)))
     for k in eachindex(orbits)
         iszero(scratch[orbits[k]]) && (scratch[orbits[k]] = k)
@@ -480,8 +476,8 @@ The generators and the exact group order require additional work and are only co
 See also [`automorphism_group`](@ref), [`canonize!`](@ref) and [`canonical_permutation`](@ref).
 """
 function nauty(g::AbstractNautyGraph; canonize=false, buffer=NautyBuffer(g), options...)
-    # the two collecting options are read back out because the group is built here; their names are
-    # part of `options`' type, so this stays as inferable as spelling them out would be
+    # `generators` and `exact_order` are also needed to construct the group. Their names are part of the type of
+    # `options`, so reading them here does not affect type inference.
     generators = get(values(options), :generators, false)
     exact_order = get(values(options), :exact_order, false)
 
@@ -567,13 +563,13 @@ function _checkoptions(g::AbstractNautyGraph, options::NautyOptions)
     return
 end
 
-# Everything `nauty` does apart from building the `AutomorphismGroup`, which its callers assemble
-# themselves so that the keyword method can fold its flags away and infer a concrete type.
+# Run nauty and return the canonical permutation, the orbits and the statistics. The `AutomorphismGroup` is
+# constructed by the callers, so that the keyword method of `nauty` has a concrete return type.
 function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::NautyBuffer)
     _fillcanon!(buffer, g, options)
     canonize && _copycanon!(g, buffer.canong, buffer.lab, _isdefaultcanon(g, options))
 
-    # both of these are handed to the caller and outlive the buffer, so they get copied out
+    # the permutation and the orbits are returned to the caller, so they are copied out of the buffer
     return Vector{Int}(buffer.lab), Vector{Int}(buffer.orbits), buffer.statistics
 end
 
@@ -623,9 +619,9 @@ function automorphism_group(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuff
 end
 
 @inline function _automorphism_group(statistics::NautyStatistics, orbits, generators, exact_order)
-    # nauty splits the order into a mantissa and a power of ten to keep it in range
+    # nauty reports the order as `grpsize1 * 10^grpsize2`
     approximate = statistics.grpsize1 * exp10(statistics.grpsize2)
-    # the common case touches neither the buffer nor task-local storage
+    # without generators and exact order, the task-local buffer is not needed
     generators || exact_order || return AutomorphismGroup(approximate, orbits, nothing)
 
     buffer = automorphism_buffer()
@@ -684,7 +680,7 @@ function canonical(g::DenseNautyGraph{D,W}; buffer::NautyBuffer=NautyBuffer(g),
         options::Union{Nothing,NautyOptions}=nothing) where {D,W}
     _hascanonform(g, options) && return copy(g), collect(1:nv(g))
     _fillcanon!(buffer, g, _resolveoptions(g, options))
-    # the buffer keeps its own `canong`, so the new graph gets a copy of it
+    # `buffer.canong` is overwritten by later runs, so the new graph gets a copy
     return DenseNautyGraph{D,W}(copy(buffer.canong), g._labels[buffer.lab], g.ne, _isdefaultcanon(g, options)),
             Vector{Int}(buffer.lab)
 end
@@ -755,8 +751,7 @@ function is_isomorphic(g::SparseNautyGraph, h::SparseNautyGraph; buffers=(NautyB
     return _is_isomorphic(g, h, buffers..., options)
 end
 
-# Both canonical forms have to be alive at once to be compared, so this takes a buffer per graph.
-# Running both graphs through a single buffer would compare the second result against itself.
+# The two canonical forms are compared with each other, so each graph needs its own buffer.
 function _is_isomorphic(g, h, bufferg::NautyBuffer, bufferh::NautyBuffer, options)
     bufferg === bufferh && throw(ArgumentError("comparing two graphs needs two distinct buffers"))
     _fillcanon!(bufferg, g, _resolveoptions(g, options))
@@ -793,7 +788,7 @@ function canonical_id(g::DenseNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
     if _hascanonform(g, options)
         return _SHAhash(g.graphset, g._labels)
     else
-        # nothing here outlives the buffer, so it is read rather than copied out
+        # the hash is computed directly from the buffer, without a copy
         _fillcanon!(buffer, g, _resolveoptions(g, options))
         return _SHAhash(buffer.canong, @view g._labels[buffer.lab])
     end
@@ -811,17 +806,16 @@ function canonical_id(g::SparseNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
     end
 end
 
-# Hash the bytes of `x` in little-endian order, without copying it into a buffer first.
-# Both conditions are compile-time constants, so the byte swap is only ever compiled on a
-# big-endian host, where it is not performance critical.
+# Hash the bytes of `x` in little-endian order without copying `x`. Both conditions are known at compile time,
+# so the conversion with `htol` is only compiled on big-endian systems.
 @inline function _shaupdate!(ctx, x::AbstractArray)
     isempty(x) && return ctx
     y = ENDIAN_BOM == 0x04030201 || sizeof(eltype(x)) == 1 ? x : map(htol, x)
     SHA.update!(ctx, vec(reinterpret(UInt8, y)))
     return ctx
 end
-# Hash the packed words rather than the `n^2` entries of the matrix.
-# `m` can exceed the minimum after vertex removals, so the padding words have to be dropped.
+# Hash the packed words instead of the `n^2` entries of the matrix. After vertex removals, `m` can be larger
+# than necessary, so the padding words are removed first.
 _shaupdate!(ctx, gs::Graphset) = _shaupdate!(ctx, _maybe_copy_active_words(gs))
 
 _digest(ctx) = reinterpret(UInt128, SHA.digest!(ctx))[1]

@@ -713,6 +713,31 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test canonical_id(small; buffer=shared) == canonical_id(small)
         @test canonical_id(big; buffer=shared) == canonical_id(big)
 
+        # a canonized sparse graph takes over the graph nauty wrote, not the capacity of a buffer that
+        # a larger graph has grown, whose leftover entries used to end up in the edgelist
+        for G in (SpNautyGraph, SpNautyDiGraph)
+            big = G(erdos_renyi(40, 0.3; is_directed=is_directed(G), seed=1))
+            small = G(erdos_renyi(8, 0.4; is_directed=is_directed(G), seed=2))
+            reference = copy(small)
+            shared = NautyBuffer(big)
+            canonize!(big; buffer=shared)
+            canonize!(small; buffer=shared)
+            canonize!(reference)
+
+            @test length(small.v) == length(small.d) == nv(small)
+            @test length(small.e) == small.nde
+            @test small == reference
+            @test [indegree(small, v) for v in vertices(small)] == [indegree(reference, v) for v in vertices(reference)]
+            @test sum(v -> indegree(small, v), vertices(small)) == small.nde
+
+            path = G(path_graph(4))
+            bd = blockdiag(small, path)
+            @test length(bd.v) == length(bd.d) == nv(bd) == 12
+            @test bd == blockdiag(reference, path)
+            @test [outdegree(bd, v) for v in 9:12] == [1, 2, 2, 1]
+            @test count(e -> true, edges(bd)) == ne(bd)
+        end
+
         # `nauty` and `automorphism_group` take a buffer too
         g = NautyGraph(smallgraph(:petersen))
         shared = NautyBuffer(g)

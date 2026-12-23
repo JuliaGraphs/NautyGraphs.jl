@@ -216,16 +216,58 @@ end
 end
 
 # Move `len` bits of a row from `from` to the earlier position `to`. Each chunk is read before it is
-# written, so the two ranges may overlap.
+# written, so the two ranges may overlap. The first chunk ends on a word boundary of the destination,
+# so every later chunk writes a single word, and all but the last overwrite it whole.
 @inline function _movebits!(words::Vector{W}, base::Integer, from::Integer, to::Integer, len::Integer) where {W}
     from == to && return
     ws = wordsize(W)
-    while len > 0
-        chunk = min(len, ws)
-        _writebits!(words, base, to, chunk, _readbits(words, base, from, chunk))
-        from += chunk
-        to += chunk
-        len -= chunk
+    chunk = min(len, ws - (to & (ws - 1)))
+    _writebits!(words, base, to, chunk, _readbits(words, base, from, chunk))
+    from += chunk
+    to += chunk
+    len -= chunk
+
+    idx = base + divlogpow2(logwordsize(W), to) + 1
+    while len >= ws
+        words[idx] = _readbits(words, base, from, ws)
+        idx += 1
+        from += ws
+        to += ws
+        len -= ws
+    end
+    len > 0 && _writebits!(words, base, to, len, _readbits(words, base, from, len))
+    return
+end
+
+# Read `wordsize(W)` bits of a row at `pos`, aligned to the top of a word. Only the first `nwords`
+# words of the row are read, and everything past them reads as zero.
+@inline function _readtail(words::Vector{W}, base::Integer, nwords::Integer, pos::Integer) where {W}
+    ws = wordsize(W)
+    k = divlogpow2(logwordsize(W), pos)
+    offset = pos & (ws - 1)
+    bits = k < nwords ? words[base + k + 1] << offset : zero(W)
+    if offset > 0 && k + 1 < nwords
+        bits |= words[base + k + 2] >> (ws - offset)
+    end
+    return bits
+end
+
+# Shift everything from position `from` to the end of the row's first `nwords` words to the earlier
+# position `to`, and fill the end of the row with zeros. Each destination word is assembled from at
+# most two source words and stored once, which is a left shift of a multiword integer.
+@inline function _shifttail!(words::Vector{W}, base::Integer, nwords::Integer, from::Integer, to::Integer) where {W}
+    from == to && return
+    ws = wordsize(W)
+    first = divlogpow2(logwordsize(W), to)
+    first < nwords || return
+    offset = to & (ws - 1)
+    # the first destination word keeps the bits in front of `to`
+    keep = ~(typemax(W) >> offset)
+    words[base + first + 1] = (words[base + first + 1] & keep) | (_readtail(words, base, nwords, from) >> offset)
+    from += ws - offset
+    for k in (first + 1):(nwords - 1)
+        words[base + k + 1] = _readtail(words, base, nwords, from)
+        from += ws
     end
     return
 end
@@ -272,7 +314,9 @@ function _rem_vertices!(gset::Graphset{W}, inds) where {W}
     deleteat!(gset.words, Iterators.flatten(1+(i-1)*gset.m:i*gset.m for i in inds))
     gset.n -= nrv
 
-    n, m, ws = gset.n, gset.m, wordsize(W)
+    n, m = gset.n, gset.m
+    # the words of a row that held columns before the removal; the padding behind them is zero
+    nwords = cld(nold, wordsize(W))
     for i in Base.OneTo(n)
         # The surviving columns form runs between the removed ones. Moving each run straight to where
         # it belongs costs one pass over the row, where shifting once per removed column costs `nrv`.
@@ -287,17 +331,9 @@ function _rem_vertices!(gset::Graphset{W}, inds) where {W}
             end
             previous = ind
         end
-        _movebits!(gset.words, base, previous, written, nold - previous)
-
-        # the columns the runs vacated have to read as zero, so that padding never reaches nauty
-        stale = m * ws - n
-        position = n
-        while stale > 0
-            chunk = min(stale, ws)
-            _writebits!(gset.words, base, position, chunk, zero(W))
-            position += chunk
-            stale -= chunk
-        end
+        # The last run is shifted together with the padding behind it, which leaves zeros in the
+        # columns the runs vacated, so that padding never reaches nauty.
+        _shifttail!(gset.words, base, nwords, previous, written)
     end
     return gset
 end

@@ -211,10 +211,13 @@ end
 end
 
 function _unsafe_copyfromsparsegraphrep!(g::SparseNautyGraph, srep::SparseGraphRep)
-    copy!(g.e, unsafe_wrap(Array, srep.e, srep.elen))
-    copy!(g.v, unsafe_wrap(Array, srep.v, srep.vlen))
-    copy!(g.d, unsafe_wrap(Array, srep.d, srep.dlen))
-    # nauty's layout is its own, so the lists have to be put back in order here rather than on the next read
+    # nauty only grows these arrays, so in a reused buffer they are longer than the graph they hold,
+    # and everything past `nv` and `nde` is left over from an earlier run
+    copy!(g.e, unsafe_wrap(Array, srep.e, srep.nde))
+    copy!(g.v, unsafe_wrap(Array, srep.v, srep.nv))
+    copy!(g.d, unsafe_wrap(Array, srep.d, srep.nv))
+    # nauty packs the neighborlists in its own order, so the lists have to be put back in order here
+    # rather than on the next read
     sortlists!(g)
     return
 end

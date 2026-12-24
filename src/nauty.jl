@@ -152,6 +152,7 @@ NautyStatistics() = NautyStatistics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 Working memory for a run of nauty.
 A buffer holds everything that nauty writes to: its internal arrays, the canonical graph and the [`NautyStatistics`](@ref).
+It also holds the temporary storage that is needed to reorder the vertex labels, the orbits and the generators of a canonized graph.
 
 Every function that runs nauty allocates a new buffer, unless a buffer is passed as a keyword argument.
 Passing the same buffer to many calls avoids these allocations.
@@ -174,6 +175,9 @@ mutable struct NautyBuffer{C}
     orbits::Vector{Cint}
     canong::C
     statistics::NautyStatistics
+    # Temporary storage with one entry per vertex, which is shared by `_permutelabels!`, `_renumber_orbits!` and
+    # `_renumber_generators!`. Each of them overwrites it, and its contents have no meaning after they return.
+    scratch::Vector{Int}
 end
 
 """
@@ -187,13 +191,13 @@ It is resized automatically if a graph has a different number of vertices.
 function NautyBuffer(g::DenseNautyGraph{D,W}) where {D,W}
     n = nv(g)
     return NautyBuffer(Vector{Cint}(undef, n), Vector{Cint}(undef, n), Vector{Cint}(undef, n),
-            Graphset{W}(g.graphset.n, g.graphset.m), NautyStatistics())
+            Graphset{W}(g.graphset.n, g.graphset.m), NautyStatistics(), Vector{Int}(undef, n))
 end
 function NautyBuffer(g::SparseNautyGraph)
     n = nv(g)
     # nauty allocates and resizes the arrays of a `SparseGraphRep`, so they are freed in a finalizer
     buffer = NautyBuffer(Vector{Cint}(undef, n), Vector{Cint}(undef, n), Vector{Cint}(undef, n),
-            SparseGraphRep(), NautyStatistics())
+            SparseGraphRep(), NautyStatistics(), Vector{Int}(undef, n))
     return finalizer(buffer -> _free_sparsegraphrep(buffer.canong), buffer)
 end
 
@@ -204,6 +208,7 @@ function _prepare!(buffer::NautyBuffer, g::AbstractNautyGraph)
     resize!(buffer.lab, n)
     resize!(buffer.ptn, n)
     resize!(buffer.orbits, n)
+    resize!(buffer.scratch, n)
     vertexlabels2labptn!(buffer.lab, buffer.ptn, labels(g))
     _resize_canong!(buffer.canong, g)
     return buffer
@@ -407,41 +412,37 @@ function Base.show(io::IO, ::MIME"text/plain", autg::AutomorphismGroup)
     return
 end
 
-# Convert the orbits and generators to the vertex numbering of the canonized graph. This function operates on
-# the arrays that nauty returns, because the type of the `AutomorphismGroup` depends on the requested parts.
-@inline function _recanonize!(orbits, canonperm, generators::Bool)
-    # `canonperm[k]` is the original number of canonical vertex `k`, and `inverse` is the inverse permutation
-    inverse = invperm(canonperm)
-    scratch = similar(orbits)
-    generators && _renumber_generators!(automorphism_buffer().generators, canonperm, inverse, scratch)
-    _renumber_orbits!(orbits, canonperm, inverse, scratch)
+# Convert the orbits and generators to the vertex numbering of the canonized graph. `orbits` and `canonperm` are
+# the arrays that are returned to the caller, and `buffer` still holds the orbits in the old numbering.
+@inline function _recanonize!(orbits, canonperm, generators::Bool, buffer::NautyBuffer)
+    _renumber_orbits!(orbits, buffer.orbits, canonperm, buffer.scratch)
+    generators && _renumber_generators!(automorphism_buffer().generators, canonperm, buffer.scratch)
     return
 end
 
-# in the new numbering, an automorphism `a` becomes `k -> inverse[a[canonperm[k]]]`
-function _renumber_generators!(gens, canonperm, inverse, scratch)
+# `canonperm[k]` is the old number of the new vertex `k`, and `oldorbits[v]` identifies the orbit of the old
+# vertex `v`. An orbit is labeled by its smallest vertex, which in the new numbering is the first vertex of the
+# orbit that the loop reaches. `scratch` stores this vertex for every orbit.
+function _renumber_orbits!(orbits, oldorbits, canonperm, scratch)
+    fill!(scratch, 0)
+    for k in eachindex(orbits)
+        id = oldorbits[canonperm[k]]
+        iszero(scratch[id]) && (scratch[id] = k)
+        orbits[k] = scratch[id]
+    end
+    return
+end
+
+# In the new numbering, an automorphism `a` becomes `k -> invcanonperm[a[canonperm[k]]]`, where `invcanonperm` is
+# the inverse of `canonperm`. `scratch` holds the generator in the old numbering while it is overwritten.
+function _renumber_generators!(gens, canonperm, scratch)
+    isempty(gens) && return
+    invcanonperm = invperm(canonperm)
     for generator in gens
         copyto!(scratch, generator)
         for k in eachindex(generator)
-            generator[k] = inverse[scratch[canonperm[k]]]
+            generator[k] = invcanonperm[scratch[canonperm[k]]]
         end
-    end
-    return
-end
-
-function _renumber_orbits!(orbits, canonperm, inverse, scratch)
-    copyto!(scratch, orbits)
-    for k in eachindex(orbits)
-        orbits[k] = inverse[scratch[canonperm[k]]]
-    end
-    # An old label is the smallest vertex of its orbit in the old numbering, which is not necessarily the smallest
-    # one in the new numbering. It only identifies the orbit, and the smallest new vertex is determined again.
-    fill!(scratch, zero(eltype(scratch)))
-    for k in eachindex(orbits)
-        iszero(scratch[orbits[k]]) && (scratch[orbits[k]] = k)
-    end
-    for k in eachindex(orbits)
-        orbits[k] = scratch[orbits[k]]
     end
     return
 end
@@ -482,7 +483,7 @@ function nauty(g::AbstractNautyGraph; canonize=false, buffer=NautyBuffer(g), opt
     exact_order = get(values(options), :exact_order, false)
 
     canonperm, orbits, statistics = _nauty(g, NautyOptions(g; options...), canonize, buffer)
-    canonize && _recanonize!(orbits, canonperm, generators)
+    canonize && _recanonize!(orbits, canonperm, generators, buffer)
     return canonperm, _automorphism_group(statistics, orbits, generators, exact_order)
 end
 
@@ -514,7 +515,7 @@ See also [`automorphism_group`](@ref), [`canonize!`](@ref) and [`canonical_permu
 function nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buffer=NautyBuffer(g))
     generators = options.userautomproc != C_NULL
     canonperm, orbits, statistics = _nauty(g, options, canonize, buffer)
-    canonize && _recanonize!(orbits, canonperm, generators)
+    canonize && _recanonize!(orbits, canonperm, generators, buffer)
     return canonperm, _automorphism_group(statistics, orbits,
             generators, options.userlevelproc != C_NULL)
 end
@@ -567,7 +568,7 @@ end
 # constructed by the callers, so that the keyword method of `nauty` has a concrete return type.
 function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::NautyBuffer)
     _fillcanon!(buffer, g, options)
-    canonize && _copycanon!(g, buffer.canong, buffer.lab, _isdefaultcanon(g, options))
+    canonize && _copycanon!(g, buffer, _isdefaultcanon(g, options))
 
     # the permutation and the orbits are returned to the caller, so they are copied out of the buffer
     return Vector{Int}(buffer.lab), Vector{Int}(buffer.orbits), buffer.statistics
@@ -650,7 +651,7 @@ function canonize!(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
         options::Union{Nothing,NautyOptions}=nothing)
     _hascanonform(g, options) && return collect(1:nv(g))
     _fillcanon!(buffer, g, _resolveoptions(g, options))
-    _copycanon!(g, buffer.canong, buffer.lab, _isdefaultcanon(g, options))
+    _copycanon!(g, buffer, _isdefaultcanon(g, options))
     return Vector{Int}(buffer.lab)
 end
 
@@ -687,17 +688,26 @@ end
 
 # `canonize!`, `is_isomorphic` and `canonical_id` do not call nauty for a graph that is marked as
 # canonical, so `iscanon` must only be `true` for the canonical form of the default options.
-function _copycanon!(g::DenseNautyGraph, canong::Graphset, canonperm, iscanon::Bool)
-    copy!(g.graphset, canong)
-    permute!(g._labels, canonperm)
+function _copycanon!(g::DenseNautyGraph, buffer::NautyBuffer, iscanon::Bool)
+    copy!(g.graphset, buffer.canong)
+    _permutelabels!(g._labels, buffer.lab, buffer.scratch)
     g.iscanon = iscanon
     return
 end
-function _copycanon!(g::SparseNautyGraph, canong::SparseGraphRep, canonperm, iscanon::Bool)
-    _unsafe_copyfromsparsegraphrep!(g, canong)
-    permute!(g._labels, canonperm)
+function _copycanon!(g::SparseNautyGraph, buffer::NautyBuffer, iscanon::Bool)
+    _unsafe_copyfromsparsegraphrep!(g, buffer.canong)
+    _permutelabels!(g._labels, buffer.lab, buffer.scratch)
     g.iscanon = iscanon
     return
+end
+
+# Reorder `labels` such that the new entry `k` is the old entry `canonperm[k]`. `scratch` holds the old order.
+function _permutelabels!(labels, canonperm, scratch)
+    copyto!(scratch, labels)
+    for k in eachindex(labels)
+        labels[k] = scratch[canonperm[k]]
+    end
+    return labels
 end
 
 

@@ -862,6 +862,31 @@ using NautyGraphs: NautyOptions, NautyStatistics
             end
         end
 
+        # with `canonize=true`, the vertex labels, the orbits and the generators are reordered with temporary storage
+        # of the buffer, which gives the same results for a reused buffer as for a new one
+        for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph)
+            shared = NautyBuffer(G(1))
+            for n in (0, 1, 7, 33, 64, 65, 40, 5), p in (0.0, 0.35, 1.0)
+                g = G(erdos_renyi(n, p; seed=n + 1))
+                setlabels!(g, [mod(v, 3) for v in 1:n])
+
+                inplace, fresh = copy(g), copy(g)
+                p1, a1 = nauty(inplace; canonize=true, generators=true, exact_order=true, buffer=shared)
+                p2, a2 = nauty(fresh; canonize=true, generators=true, exact_order=true)
+                @test p1 == p2
+                @test inplace == fresh
+                @test labels(inplace) == labels(fresh) == labels(g)[p1]
+                @test orbits(a1) == orbits(a2)
+                @test generators(a1) == generators(a2)
+                @test order(a1) == order(a2)
+
+                # the reordered orbits and generators describe the automorphism group of the canonized graph
+                a3 = automorphism_group(inplace)
+                @test orbits(a1) == orbits(a3)
+                @test all(a -> inplace[a] == inplace, generators(a1))
+            end
+        end
+
         # Labels that define a nontrivial coloring use `ptn`. Its last entry was previously not written when a buffer
         # was reused, so it contained the value of the previous run.
         shared = NautyBuffer(NautyGraph(1))

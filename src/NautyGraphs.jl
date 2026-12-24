@@ -67,4 +67,7 @@ export
     canonical_id,
     is_isomorphic,
     ≃
+
+# the `public` keyword is not available before Julia 1.11
+VERSION >= v"1.11.0-DEV.469" && eval(Meta.parse("public run!, NautyResult"))
 end

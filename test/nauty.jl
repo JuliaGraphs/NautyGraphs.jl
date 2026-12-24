@@ -363,7 +363,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test ismutabletype(NautyStatistics)
         @test all(f -> getfield(NautyStatistics(), f) == 0, fieldnames(NautyStatistics))
         buffer = NautyBuffer(g)
-        NautyGraphs._fillcanon!(buffer, g, NautyOptions(g))
+        NautyGraphs._run!(buffer, g, NautyOptions(g))
         @test buffer.statistics.errstatus == 0
         @test buffer.statistics.grpsize1 == 120
         @test buffer.statistics.numgenerators > 0
@@ -658,7 +658,7 @@ using NautyGraphs: NautyOptions, NautyStatistics
             _, autg = nauty(h; generators=true, exact_order=true)
 
             probe = NautyBuffer(h)
-            NautyGraphs._fillcanon!(probe, h, NautyOptions(h))
+            NautyGraphs._run!(probe, h, NautyOptions(h))
             @test length(generators(autg)) == probe.statistics.numgenerators
 
             @test all(p -> isautomorphism(h, p), generators(autg))
@@ -962,22 +962,123 @@ using NautyGraphs: NautyOptions, NautyStatistics
         @test eltype(orbit_partition(autg)[1]) === Int
     end
 
+    @testset "run!" begin
+        run! = NautyGraphs.run!
+        VERSION >= v"1.11" && @test Base.ispublic(NautyGraphs, :run!)
+        VERSION >= v"1.11" && @test Base.ispublic(NautyGraphs, :NautyResult)
+        @test !Base.isexported(NautyGraphs, :run!)
+        @test !Base.isexported(NautyGraphs, :NautyResult)
+
+        # the results agree with the results of `nauty`
+        for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph)
+            shared = NautyBuffer(G(1))
+            for n in (0, 1, 7, 33, 64, 65, 40, 5), p in (0.0, 0.35, 1.0), canonize in (false, true)
+                g = G(erdos_renyi(n, p; seed=n + 1))
+                setlabels!(g, [mod(v, 3) for v in 1:n])
+
+                inplace, reference = copy(g), copy(g)
+                result = run!(shared, inplace; canonize)
+                refperm, autg = nauty(reference; canonize)
+                @test result isa NautyGraphs.NautyResult
+                @test canonical_permutation(result) == refperm
+                @test order(result) == order(autg)
+                @test orbits(result) == orbits(autg)
+                @test inplace == reference
+                @test labels(inplace) == labels(reference)
+                @test iscanon(inplace) == canonize
+            end
+        end
+
+        # the results are not copies
+        g = NautyGraph(smallgraph(:petersen))
+        buffer = NautyBuffer(g)
+        result = run!(buffer, g)
+        @test canonical_permutation(result) === canonical_permutation(result)
+        @test orbits(result) === orbits(result)
+        @test order(result) == 120
+
+        # another run of nauty with the same buffer overwrites the results, which are then no longer accessible
+        later = run!(buffer, NautyGraph(complete_graph(4)))
+        @test_throws ArgumentError canonical_permutation(result)
+        @test_throws ArgumentError order(result)
+        @test_throws ArgumentError orbits(result)
+        @test order(later) == 24
+        for overwrite! in (b -> canonical_id(g; buffer=b), b -> nauty(g; buffer=b), b -> canonize!(copy(g); buffer=b),
+                b -> automorphism_group(g; buffer=b), b -> canonical(g; buffer=b),
+                b -> is_isomorphic(g, copy(g); buffers=(b, NautyBuffer(g))))
+            result = run!(buffer, g)
+            overwrite!(buffer)
+            @test_throws ArgumentError order(result)
+        end
+
+        # a function that does not run nauty leaves the buffer and the results unchanged
+        canonform = copy(g)
+        canonize!(canonform)
+        result = run!(buffer, g)
+        canonize!(canonform; buffer)
+        canonical_id(canonform; buffer)
+        @test order(result) == 120
+
+        # a run that is rejected because of its options leaves the results unchanged as well
+        @test_throws ArgumentError run!(buffer, g; options=NautyOptions(g; generators=true))
+        @test_throws ArgumentError run!(buffer, g; options=NautyOptions(g; exact_order=true))
+        @test order(result) == 120
+
+        # nauty also runs on a graph that is already canonical
+        canonized = copy(canonform)
+        result = run!(buffer, canonform; canonize=true)
+        @test canonform == canonized
+        @test canonized[canonical_permutation(result)] == canonized
+        @test order(result) == 120
+
+        # with options that change the canonical form, the graph is not marked as canonical
+        for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph)
+            g = G(path_graph(6))
+            setlabels!(g, [1, 2, 3, 1, 2, 3])
+            options = NautyOptions(g; ignorelabels=true)
+            inplace, reference = copy(g), copy(g)
+            result = run!(NautyBuffer(g), inplace; canonize=true, options)
+            refperm, autg = nauty(reference, options; canonize=true)
+            @test canonical_permutation(result) == refperm
+            @test order(result) == order(autg)
+            @test orbits(result) == orbits(autg)
+            @test inplace == reference
+            @test !iscanon(inplace)
+        end
+
+        # no memory is allocated by the run and by the access to the results
+        function allocated(buffer, g, canonize)
+            # `local` prevents that the variable of the enclosing scope is captured, which would allocate
+            return @allocated begin
+                local result = run!(buffer, g; canonize)
+                order(result) + sum(canonical_permutation(result)) + sum(orbits(result))
+            end
+        end
+        for G in (NautyGraph, NautyDiGraph, SpNautyGraph, SpNautyDiGraph), canonize in (false, true)
+            g = G(erdos_renyi(30, 0.3; seed=1))
+            setlabels!(g, [mod(v, 3) for v in 1:30])
+            buffer = NautyBuffer(g)
+            allocated(buffer, copy(g), canonize)
+            @test allocated(buffer, copy(g), canonize) == 0
+        end
+    end
+
     @testset "statistics" begin
         g = NautyGraph(smallgraph(:petersen))
 
         # the statistics of a buffer can be reused, because nauty sets every field of `statsblk` in every run
         clean = NautyBuffer(g)
-        NautyGraphs._fillcanon!(clean, g)
+        NautyGraphs._run!(clean, g)
         dirty = NautyBuffer(g)
         dirty.statistics = NautyStatistics(-99.0, -99, -99, -99, -99, 99, 99, -99, 99, 99, 99, 99, -99)
-        NautyGraphs._fillcanon!(dirty, g)
+        NautyGraphs._run!(dirty, g)
         @test all(f -> getfield(dirty.statistics, f) == getfield(clean.statistics, f),
                   fieldnames(NautyStatistics))
 
         # a reuse for two different graphs does not carry over any values
         reused = NautyBuffer(g)
-        NautyGraphs._fillcanon!(reused, NautyGraph(complete_graph(7)))
-        NautyGraphs._fillcanon!(reused, g)
+        NautyGraphs._run!(reused, NautyGraph(complete_graph(7)))
+        NautyGraphs._run!(reused, g)
         @test all(f -> getfield(reused.statistics, f) == getfield(clean.statistics, f),
                   fieldnames(NautyStatistics))
     end

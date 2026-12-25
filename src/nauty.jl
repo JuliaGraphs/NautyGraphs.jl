@@ -607,12 +607,10 @@ Run nauty on `g` and return a [`NautyResult`](@ref), which refers to the results
 
 All other functions that run nauty copy the results that they return out of the buffer.
 `run!` is intended for repeated calls in which these allocations have to be avoided.
-It is public, but not exported.
 
 The results are read with `canonical_permutation(result)`, `order(result)` and `orbits(result)`, none of which makes a copy.
 The generators and the exact order of the automorphism group are not available from a `NautyResult`.
 Use [`nauty`](@ref) to compute them.
-In contrast to [`canonize!`](@ref), nauty is also run if `g` is already canonical.
 
 # Keyword arguments
 - `canonize`: if `true`, `g` is additionally canonized in-place.

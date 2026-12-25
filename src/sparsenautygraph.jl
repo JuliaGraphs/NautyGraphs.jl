@@ -246,14 +246,20 @@ end
 function _unsafe_copyfromsparsegraphrep!(g::SparseNautyGraph, srep::SparseGraphRep)
     # nauty never shrinks these arrays, so in a reused buffer they can be longer than the graph. The entries
     # behind `nv` and `nde` belong to an earlier run and are not copied.
-    copy!(g.e, unsafe_wrap(Array, srep.e, srep.nde))
-    copy!(g.v, unsafe_wrap(Array, srep.v, srep.nv))
-    copy!(g.d, unsafe_wrap(Array, srep.d, srep.nv))
+    _unsafe_copy!(g.e, srep.e, srep.nde)
+    _unsafe_copy!(g.v, srep.v, srep.nv)
+    _unsafe_copy!(g.d, srep.d, srep.nv)
     # nauty stores the neighborlists without gaps, but not in sorted order. There is no free entry, and the
     # lists are sorted here.
     g._freeslot = length(g.e) + 1
     sortlists!(g)
     return
+end
+# Resize `dest` to `n` entries and copy them from `src`. In contrast to `unsafe_wrap`, this does not allocate.
+function _unsafe_copy!(dest::Vector{T}, src::Ptr{T}, n::Integer) where {T}
+    resize!(dest, n)
+    GC.@preserve dest unsafe_copyto!(pointer(dest), src, n)
+    return dest
 end
 function _free_sparsegraphrep(srep::SparseGraphRep)
     _sparsenautyfree(srep.e)

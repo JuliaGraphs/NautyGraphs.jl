@@ -110,6 +110,13 @@ true
     A buffer must therefore not be used by several tasks at the same time, and the two buffers that are passed to `is_isomorphic` must be different.
     The results that a function returns are copies, which stay valid when the buffer is used again.
 
+With a buffer, these functions still allocate the results that they return.
+[`NautyGraphs.run!`](@ref) runs nauty without allocating memory and returns a [`NautyGraphs.NautyResult`](@ref), which refers to the results in the buffer.
+They are read with `canonical_permutation(result)`, `order(result)` and `orbits(result)`, which return the stored results and not copies.
+The results are only valid until the buffer is used again.
+After that, these functions throw an error for the old `NautyResult`.
+`run!` and `NautyResult` are not exported.
+
 ## Running nauty with different options
 By default, all functions on this page run _nauty_ with the same options.
 Some options affect how fast nauty runs for certain graphs, so it can be useful to change them.

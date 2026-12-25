@@ -178,6 +178,9 @@ mutable struct NautyBuffer{C}
     # Temporary storage with one entry per vertex, which is shared by `_permutelabels!`, `_renumber_orbits!` and
     # `_renumber_generators!`. Each of them overwrites it, and its contents have no meaning after they return.
     scratch::Vector{Int}
+    # Number of nauty runs that have written to the buffer. A `NautyResult` stores this number to detect that
+    # its results were overwritten.
+    runs::Int
 end
 
 """
@@ -191,13 +194,13 @@ It is resized automatically if a graph has a different number of vertices.
 function NautyBuffer(g::DenseNautyGraph{D,W}) where {D,W}
     n = nv(g)
     return NautyBuffer(Vector{Cint}(undef, n), Vector{Cint}(undef, n), Vector{Cint}(undef, n),
-            Graphset{W}(g.graphset.n, g.graphset.m), NautyStatistics(), Vector{Int}(undef, n))
+            Graphset{W}(g.graphset.n, g.graphset.m), NautyStatistics(), Vector{Int}(undef, n), 0)
 end
 function NautyBuffer(g::SparseNautyGraph)
     n = nv(g)
     # nauty allocates and resizes the arrays of a `SparseGraphRep`, so they are freed in a finalizer
     buffer = NautyBuffer(Vector{Cint}(undef, n), Vector{Cint}(undef, n), Vector{Cint}(undef, n),
-            SparseGraphRep(), NautyStatistics(), Vector{Int}(undef, n))
+            SparseGraphRep(), NautyStatistics(), Vector{Int}(undef, n), 0)
     return finalizer(buffer -> _free_sparsegraphrep(buffer.canong), buffer)
 end
 
@@ -223,10 +226,13 @@ function _resize_canong!(canong::Graphset, g::DenseNautyGraph)
 end
 _resize_canong!(canong::SparseGraphRep, ::SparseNautyGraph) = canong # resized by nauty
 
-# Run nauty on `g`. Afterwards, `buffer.canong` holds the canonical graph and `buffer.lab` the canonical
-# permutation. Both are overwritten when `buffer` is used again.
-function _fillcanon!(buffer::NautyBuffer, g::AbstractNautyGraph, options::NautyOptions=NautyOptions(g))
+# Run nauty on `g` and leave the results in `buffer`. Afterwards, `buffer.canong` holds the canonical graph,
+# `buffer.lab` the canonical permutation, `buffer.orbits` the orbits in the vertex numbering that `g` has before
+# the call, and `buffer.statistics` the group order. With `canonize`, `g` is overwritten by its canonical form.
+# Every function that runs nauty calls this function, and all results are overwritten when `buffer` is used again.
+function _run!(buffer::NautyBuffer, g::AbstractNautyGraph, options::NautyOptions=NautyOptions(g), canonize=false)
     _checkoptions(g, options)
+    buffer.runs += 1
     _prepare!(buffer, g)
 
     collecting = has_automorphism_callbacks(options)
@@ -237,6 +243,8 @@ function _fillcanon!(buffer::NautyBuffer, g::AbstractNautyGraph, options::NautyO
     # convert nauty's zero-based vertex numbers to one-based numbers
     buffer.lab .+= 1
     buffer.orbits .+= 1
+
+    canonize && _copycanon!(g, buffer, _isdefaultcanon(g, options))
     return buffer
 end
 
@@ -412,25 +420,24 @@ function Base.show(io::IO, ::MIME"text/plain", autg::AutomorphismGroup)
     return
 end
 
-# Convert the orbits and generators to the vertex numbering of the canonized graph. `orbits` and `canonperm` are
-# the arrays that are returned to the caller, and `buffer` still holds the orbits in the old numbering.
-@inline function _recanonize!(orbits, canonperm, generators::Bool, buffer::NautyBuffer)
-    _renumber_orbits!(orbits, buffer.orbits, canonperm, buffer.scratch)
-    generators && _renumber_generators!(automorphism_buffer().generators, canonperm, buffer.scratch)
-    return
-end
-
-# `canonperm[k]` is the old number of the new vertex `k`, and `oldorbits[v]` identifies the orbit of the old
-# vertex `v`. An orbit is labeled by its smallest vertex, which in the new numbering is the first vertex of the
-# orbit that the loop reaches. `scratch` stores this vertex for every orbit.
-function _renumber_orbits!(orbits, oldorbits, canonperm, scratch)
-    fill!(scratch, 0)
+# Convert the orbits to the vertex numbering of the canonized graph, in which the new vertex `k` is the old vertex
+# `canonperm[k]`. An orbit is labeled by its smallest vertex, which in the new numbering is the first vertex of
+# the orbit that the second loop reaches.
+function _renumber_orbits!(orbits, canonperm, scratch)
+    # `scratch[k]` is the old label of the orbit of the new vertex `k`
     for k in eachindex(orbits)
-        id = oldorbits[canonperm[k]]
-        iszero(scratch[id]) && (scratch[id] = k)
-        orbits[k] = scratch[id]
+        scratch[k] = orbits[canonperm[k]]
     end
-    return
+    # `orbits[l]` is the new label of the orbit with the old label `l`
+    fill!(orbits, 0)
+    for k in eachindex(orbits)
+        iszero(orbits[scratch[k]]) && (orbits[scratch[k]] = k)
+    end
+    for k in eachindex(orbits)
+        scratch[k] = orbits[scratch[k]]
+    end
+    copyto!(orbits, scratch)
+    return orbits
 end
 
 # In the new numbering, an automorphism `a` becomes `k -> invcanonperm[a[canonperm[k]]]`, where `invcanonperm` is
@@ -483,7 +490,7 @@ function nauty(g::AbstractNautyGraph; canonize=false, buffer=NautyBuffer(g), opt
     exact_order = get(values(options), :exact_order, false)
 
     canonperm, orbits, statistics = _nauty(g, NautyOptions(g; options...), canonize, buffer)
-    canonize && _recanonize!(orbits, canonperm, generators, buffer)
+    canonize && generators && _renumber_generators!(automorphism_buffer().generators, canonperm, buffer.scratch)
     return canonperm, _automorphism_group(statistics, orbits, generators, exact_order)
 end
 
@@ -515,7 +522,7 @@ See also [`automorphism_group`](@ref), [`canonize!`](@ref) and [`canonical_permu
 function nauty(g::AbstractNautyGraph, options::NautyOptions; canonize=false, buffer=NautyBuffer(g))
     generators = options.userautomproc != C_NULL
     canonperm, orbits, statistics = _nauty(g, options, canonize, buffer)
-    canonize && _recanonize!(orbits, canonperm, generators, buffer)
+    canonize && generators && _renumber_generators!(automorphism_buffer().generators, canonperm, buffer.scratch)
     return canonperm, _automorphism_group(statistics, orbits,
             generators, options.userlevelproc != C_NULL)
 end
@@ -567,12 +574,109 @@ end
 # Run nauty and return the canonical permutation, the orbits and the statistics. The `AutomorphismGroup` is
 # constructed by the callers, so that the keyword method of `nauty` has a concrete return type.
 function _nauty(g::AbstractNautyGraph, options::NautyOptions, canonize, buffer::NautyBuffer)
-    _fillcanon!(buffer, g, options)
-    canonize && _copycanon!(g, buffer, _isdefaultcanon(g, options))
+    _run!(buffer, g, options, canonize)
+    canonize && _renumber_orbits!(buffer.orbits, buffer.lab, buffer.scratch)
 
     # the permutation and the orbits are returned to the caller, so they are copied out of the buffer
     return Vector{Int}(buffer.lab), Vector{Int}(buffer.orbits), buffer.statistics
 end
+
+"""
+    NautyResult
+
+The results of a run of nauty that [`run!`](@ref) stored in a [`NautyBuffer`](@ref).
+
+A `NautyResult` does not contain the results, but refers to the buffer that holds them.
+Use `canonical_permutation(result)`, `order(result)` and `orbits(result)` to access them.
+
+!!! warning
+
+    The next run of nauty with the same buffer overwrites the results.
+    From then on, the three functions throw an `ArgumentError` for this `NautyResult`.
+    The vectors that they returned before also belong to the buffer, so copy them if they are needed for longer.
+"""
+struct NautyResult{B<:NautyBuffer}
+    buffer::B
+    run::Int
+end
+
+"""
+    run!(buffer::NautyBuffer, g::AbstractNautyGraph; canonize=false, options=nothing)
+
+Run nauty on `g` and return a [`NautyResult`](@ref), which refers to the results in `buffer`, without allocating memory.
+
+All other functions that run nauty copy the results that they return out of the buffer.
+`run!` is intended for repeated calls in which these allocations have to be avoided.
+
+The results are read with `canonical_permutation(result)`, `order(result)` and `orbits(result)`, none of which makes a copy.
+The generators and the exact order of the automorphism group are not available from a `NautyResult`.
+Use [`nauty`](@ref) to compute them.
+
+# Keyword arguments
+- `canonize`: if `true`, `g` is additionally canonized in-place.
+  The orbits then refer to the vertex numbering of the canonized graph.
+- `options`: the [`NautyOptions`](@ref) that nauty is run with.
+  By default, the default options for `g` are used.
+  Canonical forms are only comparable if they were computed with the same options.
+  Options that were constructed with `generators=true` or `exact_order=true` throw an `ArgumentError`.
+
+# Examples
+```julia
+buffer = NautyBuffer(first(graphs))
+for g in graphs
+    result = NautyGraphs.run!(buffer, g; canonize=true)
+    println(order(result))
+end
+```
+"""
+function run!(buffer::NautyBuffer, g::AbstractNautyGraph; canonize::Bool=false,
+        options::Union{Nothing,NautyOptions}=nothing)
+    resolved = _resolveoptions(g, options)
+    if has_automorphism_callbacks(resolved)
+        throw(ArgumentError("The generators and the exact order of the automorphism group are not available from `run!`. Use `nauty` to compute them."))
+    end
+    _run!(buffer, g, resolved, canonize)
+    canonize && _renumber_orbits!(buffer.orbits, buffer.lab, buffer.scratch)
+    return NautyResult(buffer, buffer.runs)
+end
+
+# Return the buffer of `result`, or throw if a later run of nauty has overwritten the results.
+@inline function _resultbuffer(result::NautyResult)
+    if result.run != result.buffer.runs
+        throw(ArgumentError("The results are no longer available, because the buffer was used for another run of nauty. Read or copy the results before the buffer is used again."))
+    end
+    return result.buffer
+end
+
+"""
+    canonical_permutation(result::NautyResult)
+
+Return the canonical permutation of the graph that [`run!`](@ref) was called with.
+
+The permutation is a `Vector{Cint}` that belongs to the buffer of `result`, and not a copy.
+Throw an `ArgumentError` if the buffer was used for another run of nauty.
+"""
+canonical_permutation(result::NautyResult) = _resultbuffer(result).lab
+
+"""
+    order(result::NautyResult)
+
+Return the order of the automorphism group of the graph that [`run!`](@ref) was called with.
+
+The order is a `Float64`, which is exact only for orders below about `10^10` and has a relative error of about `1e-16` for larger orders.
+Throw an `ArgumentError` if the buffer of `result` was used for another run of nauty.
+"""
+order(result::NautyResult) = _grouporder(_resultbuffer(result).statistics)
+
+"""
+    orbits(result::NautyResult)
+
+Return the vertex orbits of the graph that [`run!`](@ref) was called with as a vector `o`, where `o[i]` is the smallest vertex in the orbit of vertex `i`.
+
+The orbits are a `Vector{Cint}` that belongs to the buffer of `result`, and not a copy.
+Throw an `ArgumentError` if the buffer was used for another run of nauty.
+"""
+orbits(result::NautyResult) = _resultbuffer(result).orbits
 
 
 @generated function _ccall_nauty(g::DenseNautyGraph{D,W}, lab, ptn, orbits, options, statistics, canong) where {D,W}
@@ -619,9 +723,11 @@ function automorphism_group(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuff
     return _automorphism_group(statistics, orbits, true, true)
 end
 
+# nauty reports the order of the automorphism group as `grpsize1 * 10^grpsize2`
+@inline _grouporder(statistics::NautyStatistics) = statistics.grpsize1 * exp10(statistics.grpsize2)
+
 @inline function _automorphism_group(statistics::NautyStatistics, orbits, generators, exact_order)
-    # nauty reports the order as `grpsize1 * 10^grpsize2`
-    approximate = statistics.grpsize1 * exp10(statistics.grpsize2)
+    approximate = _grouporder(statistics)
     # without generators and exact order, the task-local buffer is not needed
     generators || exact_order || return AutomorphismGroup(approximate, orbits, nothing)
 
@@ -650,8 +756,7 @@ function canonize! end
 function canonize!(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
         options::Union{Nothing,NautyOptions}=nothing)
     _hascanonform(g, options) && return collect(1:nv(g))
-    _fillcanon!(buffer, g, _resolveoptions(g, options))
-    _copycanon!(g, buffer, _isdefaultcanon(g, options))
+    _run!(buffer, g, _resolveoptions(g, options), true)
     return Vector{Int}(buffer.lab)
 end
 
@@ -680,7 +785,7 @@ end
 function canonical(g::DenseNautyGraph{D,W}; buffer::NautyBuffer=NautyBuffer(g),
         options::Union{Nothing,NautyOptions}=nothing) where {D,W}
     _hascanonform(g, options) && return copy(g), collect(1:nv(g))
-    _fillcanon!(buffer, g, _resolveoptions(g, options))
+    _run!(buffer, g, _resolveoptions(g, options))
     # `buffer.canong` is overwritten by later runs, so the new graph gets a copy
     return DenseNautyGraph{D,W}(copy(buffer.canong), g._labels[buffer.lab], g.ne, _isdefaultcanon(g, options)),
             Vector{Int}(buffer.lab)
@@ -730,7 +835,7 @@ function canonical_permutation end
 function canonical_permutation(g::AbstractNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
         options::Union{Nothing,NautyOptions}=nothing)
     _hascanonform(g, options) && return collect(1:nv(g))
-    _fillcanon!(buffer, g, _resolveoptions(g, options))
+    _run!(buffer, g, _resolveoptions(g, options))
     return Vector{Int}(buffer.lab)
 end
 
@@ -764,8 +869,8 @@ end
 # The two canonical forms are compared with each other, so each graph needs its own buffer.
 function _is_isomorphic(g, h, bufferg::NautyBuffer, bufferh::NautyBuffer, options)
     bufferg === bufferh && throw(ArgumentError("comparing two graphs needs two distinct buffers"))
-    _fillcanon!(bufferg, g, _resolveoptions(g, options))
-    _fillcanon!(bufferh, h, _resolveoptions(h, options))
+    _run!(bufferg, g, _resolveoptions(g, options))
+    _run!(bufferh, h, _resolveoptions(h, options))
     return bufferg.canong == bufferh.canong &&
            view(g._labels, bufferg.lab) == view(h._labels, bufferh.lab)
 end
@@ -799,7 +904,7 @@ function canonical_id(g::DenseNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
         return _SHAhash(g.graphset, g._labels)
     else
         # the hash is computed directly from the buffer, without a copy
-        _fillcanon!(buffer, g, _resolveoptions(g, options))
+        _run!(buffer, g, _resolveoptions(g, options))
         return _SHAhash(buffer.canong, @view g._labels[buffer.lab])
     end
 end
@@ -810,7 +915,7 @@ function canonical_id(g::SparseNautyGraph; buffer::NautyBuffer=NautyBuffer(g),
     if _hascanonform(g, options)
         return _SHAhash_adjacency(g, g._labels)
     else
-        _fillcanon!(buffer, g, _resolveoptions(g, options))
+        _run!(buffer, g, _resolveoptions(g, options))
         sortlists!(buffer.canong)
         return _SHAhash_adjacency(buffer.canong, @view g._labels[buffer.lab])
     end
